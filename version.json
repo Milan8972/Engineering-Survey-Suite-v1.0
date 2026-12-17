@@ -1,0 +1,12 @@
+{
+  "name": "Engineering Survey Suite",
+  "version": "1.0.0",
+  "assemblyVersion": "1.0.0.0",
+  "fileVersion": "1.0.0.0",
+  "releaseTag": "v1.0.0",
+  "runtimeArchitecture": "TypeScript / React 19 / Vite (Web & Windows Portable Bundle)",
+  "desktopTargetReference": ".NET 8 WPF Windows x64 (ClosedXML 0.104.2)",
+  "toolCount": 13,
+  "templatesCount": 17,
+  "supportedWindows": ["Windows 10 (64-bit, 21H2+)", "Windows 11 (64-bit)"]
+}

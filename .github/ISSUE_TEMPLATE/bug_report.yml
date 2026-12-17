@@ -1,0 +1,34 @@
+name: Bug Report
+description: Report a bug in Engineering Survey Suite (Tools 01-13, Excel, Autodesk, AutoLISP, or Build)
+title: "[Bug]: "
+labels: ["bug", "triage"]
+body:
+  - type: dropdown
+    id: component
+    attributes:
+      label: Affected Module
+      options:
+        - Tool 01-10 (CAD / Survey / GIS Tools)
+        - Tool 11 (Auto Level Fly Levelling)
+        - Tool 12 (Project Manager)
+        - Tool 13 (Survey Data Validator)
+        - Central Autodesk / Civil 3D Integration
+        - Central AutoLISP (.LSP) Engine
+        - Central Microsoft Excel Studio
+        - Build / CI/CD / Windows Package
+    validations:
+      required: true
+  - type: input
+    id: version
+    attributes:
+      label: Application Version
+      placeholder: "e.g. v1.0.0"
+    validations:
+      required: true
+  - type: textarea
+    id: description
+    attributes:
+      label: Steps to Reproduce & Expected vs Actual Behavior
+      placeholder: Describe exact inputs, coordinate system, or Excel file behavior...
+    validations:
+      required: true

@@ -1,0 +1,110 @@
+name: Windows Release
+
+on:
+  push:
+    tags:
+      - "v*.*.*"
+  workflow_dispatch:
+    inputs:
+      release_tag:
+        description: "Semantic version tag (e.g. v1.0.0)"
+        required: true
+        default: "v1.0.0"
+
+permissions:
+  contents: write
+
+jobs:
+  verify-build-and-release:
+    name: Build, Test & Publish GitHub Release
+    runs-on: windows-latest
+    shell: pwsh
+    timeout-minutes: 25
+
+    steps:
+      - name: 1. Checkout source code
+        uses: actions/checkout@v4
+        with:
+          fetch-depth: 0
+
+      - name: 2. Resolve & validate semantic version tag
+        id: meta
+        run: |
+          $rawTag = if ("${{ github.event_name }}" -eq "workflow_dispatch") { "${{ github.event.inputs.release_tag }}" } else { "${{ github.ref_name }}" }
+          if ($rawTag -notmatch '^v\d+\.\d+\.\d+$') {
+            Write-Error "Invalid semantic version tag '$rawTag'. Expected format vMAJOR.MINOR.PATCH (e.g. v1.0.0)."
+            exit 1
+          }
+          $tagVer = $rawTag.Substring(1)
+          $manifestVer = (Get-Content version.json -Raw | ConvertFrom-Json).version
+          if ($tagVer -ne $manifestVer) {
+            Write-Error "Tag version ($tagVer) does not match version.json ($manifestVer). Update version.json, package.json, and CHANGELOG.md before releasing."
+            exit 1
+          }
+          "tag=$rawTag" | Out-File -FilePath $Env:GITHUB_OUTPUT -Append
+          "version=$tagVer" | Out-File -FilePath $Env:GITHUB_OUTPUT -Append
+
+      - name: 3. Setup Node.js 22 LTS
+        uses: actions/setup-node@v4
+        with:
+          node-version: "22"
+          cache: "npm"
+
+      - name: 3b. Setup .NET 8 SDK (if WPF .sln present)
+        if: hashFiles('EngineeringSurveySuite.sln') != ''
+        uses: actions/setup-dotnet@v4
+        with:
+          dotnet-version: "8.0.x"
+
+      - name: 4. Restore dependencies
+        run: npm ci
+
+      - name: 5. Verify structure, Autodesk compatibility & TypeScript types
+        run: |
+          npm run verify:repo
+          npm run verify:autodesk
+          npm run lint
+
+      - name: 6. Run ALL automated unit, Excel & mock integration tests (Blocks release on any failure)
+        run: |
+          New-Item -ItemType Directory -Force -Path test-reports | Out-Null
+          npx tsx --test tests/unit/*.test.ts tests/integration/*.test.ts | Tee-Object -FilePath test-reports/release-test-results.log
+          if ($LASTEXITCODE -ne 0) {
+            Write-Error "Automated tests failed. Aborting GitHub Release creation."
+            exit 1
+          }
+
+      - name: 7. Build Release bundle
+        run: npm run build
+
+      - name: 8. Package Windows x64 ZIP + SHA-256 checksum & Generate verified Build Status
+        run: |
+          npm run package:win64
+          npm run build:status
+
+      - name: 9. Publish GitHub Release with ZIP, SHA256SUMS.txt & Release Notes
+        uses: softprops/action-gh-release@v2
+        with:
+          tag_name: ${{ steps.meta.outputs.tag }}
+          name: Engineering Survey Suite ${{ steps.meta.outputs.tag }}
+          body_path: dist-release/RELEASE_NOTES.md
+          draft: false
+          prerelease: false
+          files: |
+            dist-release/*.zip
+            dist-release/SHA256SUMS.txt
+            dist-release/BUILD_REPORT.md
+            test-reports/release-test-results.log
+
+      - name: 10. Display release download metadata
+        run: |
+          $zip = (Get-ChildItem dist-release/*.zip | Select-Object -First 1).Name
+          $sha = Get-Content dist-release/SHA256SUMS.txt -Raw
+          @"
+          ## Release Published: Engineering Survey Suite ${{ steps.meta.outputs.tag }}
+          - **Archive:** `$zip`
+          - **Checksum (`SHA256SUMS.txt`):**
+          ```
+          $sha
+          ```
+          "@ | Out-File -FilePath $Env:GITHUB_STEP_SUMMARY -Encoding utf8 -Append

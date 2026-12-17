@@ -1,0 +1,245 @@
+@import "tailwindcss";
+
+@layer base {
+  body {
+    font-family: 'Plus Jakarta Sans', 'Segoe UI', system-ui, -apple-system, sans-serif;
+    margin: 0;
+    padding: 0;
+    overflow: hidden;
+  }
+
+  .font-mono,
+  .tabular-nums {
+    font-variant-numeric: tabular-nums;
+  }
+
+  code, pre, .font-mono {
+    font-family: 'JetBrains Mono', ui-monospace, SFMono-Regular, Menlo, monospace;
+  }
+}
+
+/* Desktop Engineering Suite Theme Surfaces & Gradients */
+.ess-titlebar {
+  background: linear-gradient(180deg, #0b2c5c 0%, #071e42 55%, #051633 100%);
+  border-bottom: 1px solid #1d4e8f;
+}
+
+.ess-sidebar {
+  background: linear-gradient(180deg, #0a254d 0%, #071b3a 60%, #05132b 100%);
+  border-right: 1px solid #18427a;
+}
+
+.ess-canvas-shell {
+  background: linear-gradient(180deg, #d7e6f8 0%, #c6dcf5 100%);
+}
+
+.ess-panel {
+  background: linear-gradient(180deg, #ffffff 0%, #f1f6fd 100%);
+  border: 1px solid #9dbce2;
+  border-radius: 10px;
+  box-shadow: 0 2px 6px rgba(7, 29, 66, 0.08);
+}
+
+.ess-panel-header {
+  background: linear-gradient(180deg, #1752a3 0%, #0e3875 100%);
+  color: #ffffff;
+  border-bottom: 1px solid #092754;
+  border-radius: 9px 9px 0 0;
+}
+
+.ess-panel-dark {
+  background: linear-gradient(180deg, #0b2447 0%, #071934 100%);
+  border: 1px solid #1d4d8c;
+  border-radius: 10px;
+}
+
+.ess-tool-header {
+  background: linear-gradient(90deg, #0a2a5e 0%, #124896 52%, #0b2f69 100%);
+  border: 1px solid #2b6cc4;
+  border-radius: 10px;
+  box-shadow: inset 0 1px 0 rgba(255, 255, 255, 0.16), 0 3px 8px rgba(5, 20, 48, 0.22);
+}
+
+.ess-quickbar {
+  background: linear-gradient(180deg, #0d3166 0%, #071e42 100%);
+  border: 1px solid #235aa6;
+  border-radius: 10px;
+  box-shadow: inset 0 1px 0 rgba(255, 255, 255, 0.12), 0 3px 10px rgba(4, 18, 42, 0.25);
+}
+
+.ess-statusbar {
+  background: linear-gradient(180deg, #082045 0%, #051530 100%);
+  border-top: 1px solid #1a4885;
+}
+
+/* Glossy Desktop Action Buttons matching reference screenshots */
+.ess-btn-green {
+  background: linear-gradient(180deg, #27ad3a 0%, #168626 52%, #0e691b 100%);
+  border: 1px solid #0b5716;
+  color: #ffffff;
+  box-shadow: inset 0 1px 0 rgba(255, 255, 255, 0.28), 0 2px 5px rgba(9, 46, 15, 0.28);
+  transition: filter 140ms ease, transform 120ms ease;
+}
+.ess-btn-green:hover:not(:disabled) {
+  filter: brightness(1.08);
+}
+.ess-btn-green:active:not(:disabled) {
+  transform: translateY(1px);
+}
+
+.ess-btn-blue {
+  background: linear-gradient(180deg, #2779e8 0%, #1355ba 52%, #0d3e8f 100%);
+  border: 1px solid #0a3173;
+  color: #ffffff;
+  box-shadow: inset 0 1px 0 rgba(255, 255, 255, 0.25), 0 2px 5px rgba(6, 26, 66, 0.28);
+  transition: filter 140ms ease, transform 120ms ease;
+}
+.ess-btn-blue:hover:not(:disabled) {
+  filter: brightness(1.08);
+}
+.ess-btn-blue:active:not(:disabled) {
+  transform: translateY(1px);
+}
+
+.ess-btn-red {
+  background: linear-gradient(180deg, #e03a3a 0%, #bd1c1c 52%, #941111 100%);
+  border: 1px solid #780d0d;
+  color: #ffffff;
+  box-shadow: inset 0 1px 0 rgba(255, 255, 255, 0.24), 0 2px 5px rgba(74, 10, 10, 0.28);
+  transition: filter 140ms ease, transform 120ms ease;
+}
+.ess-btn-red:hover:not(:disabled) {
+  filter: brightness(1.08);
+}
+.ess-btn-red:active:not(:disabled) {
+  transform: translateY(1px);
+}
+
+.ess-btn-purple {
+  background: linear-gradient(180deg, #8645e8 0%, #6525c7 52%, #4d199e 100%);
+  border: 1px solid #3c127d;
+  color: #ffffff;
+  box-shadow: inset 0 1px 0 rgba(255, 255, 255, 0.24), 0 2px 5px rgba(34, 10, 74, 0.28);
+  transition: filter 140ms ease, transform 120ms ease;
+}
+.ess-btn-purple:hover:not(:disabled) {
+  filter: brightness(1.08);
+}
+
+.ess-btn-white {
+  background: linear-gradient(180deg, #ffffff 0%, #e9f1fc 100%);
+  border: 1px solid #9ab8dc;
+  color: #0e2c59;
+  box-shadow: 0 1px 2px rgba(7, 29, 66, 0.08);
+  transition: background-color 140ms ease, border-color 140ms ease;
+}
+.ess-btn-white:hover:not(:disabled) {
+  background: linear-gradient(180deg, #ffffff 0%, #d8e8fa 100%);
+  border-color: #4f88d6;
+}
+
+.ess-input {
+  background: #ffffff;
+  border: 1px solid #99b8de;
+  border-radius: 5px;
+  color: #0f2547;
+  font-size: 13px;
+  padding: 5px 8px;
+  transition: border-color 140ms ease, box-shadow 140ms ease;
+}
+.ess-input:focus {
+  outline: none;
+  border-color: #1c6fe3;
+  box-shadow: 0 0 0 2px rgba(28, 111, 227, 0.22);
+}
+
+/* Excel-style coordinate table */
+.ess-grid {
+  border-collapse: collapse;
+  width: 100%;
+  font-size: 12px;
+}
+.ess-grid thead th {
+  position: sticky;
+  top: 0;
+  z-index: 5;
+  background: linear-gradient(180deg, #e5effb 0%, #cddff5 100%);
+  color: #0d2b57;
+  font-weight: 700;
+  border: 1px solid #a9c3e2;
+  padding: 6px 8px;
+  text-align: left;
+  white-space: nowrap;
+}
+.ess-grid tbody td {
+  border: 1px solid #cbddf1;
+  padding: 4px 8px;
+  color: #0f2342;
+}
+.ess-grid tbody tr:nth-child(even) {
+  background: #f5f9fe;
+}
+.ess-grid tbody tr:nth-child(odd) {
+  background: #ffffff;
+}
+.ess-grid tbody tr:hover {
+  background: #e1effe;
+}
+.ess-grid tbody tr.ess-row-selected {
+  background: #1c74e8 !important;
+  color: #ffffff;
+}
+.ess-grid tbody tr.ess-row-selected td {
+  color: #ffffff;
+  border-color: #145cc0;
+}
+
+/* Custom sleek desktop scrollbars */
+::-webkit-scrollbar {
+  width: 8px;
+  height: 8px;
+}
+::-webkit-scrollbar-track {
+  background: #dce8f6;
+}
+::-webkit-scrollbar-thumb {
+  background: #8aaad1;
+  border-radius: 4px;
+}
+::-webkit-scrollbar-thumb:hover {
+  background: #5b84ba;
+}
+
+.ess-sidebar ::-webkit-scrollbar-track {
+  background: #071a38;
+}
+.ess-sidebar ::-webkit-scrollbar-thumb {
+  background: #1f4c8a;
+}
+
+@keyframes essShimmerSlide {
+  0% {
+    transform: translateX(-100%);
+  }
+  100% {
+    transform: translateX(200%);
+  }
+}
+
+.ess-progress-shimmer {
+  background: linear-gradient(
+    90deg,
+    transparent 0%,
+    rgba(255, 255, 255, 0.28) 50%,
+    transparent 100%
+  );
+  width: 45%;
+  animation: essShimmerSlide 1.4s cubic-bezier(0.16, 1, 0.3, 1) infinite;
+}
+
+@media (prefers-reduced-motion: reduce) {
+  .ess-progress-shimmer {
+    animation: none;
+    opacity: 0;
+  }
+}

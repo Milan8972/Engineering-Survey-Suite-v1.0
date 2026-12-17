@@ -1,0 +1,33 @@
+<?xml version="1.0" encoding="UTF-8"?>
+<!-- WiX v4 MSI Installer Definition for Engineering Survey Suite (Windows x64) -->
+<Wix xmlns="http://wixtoolset.org/schemas/v4/wxs">
+  <Package
+    Name="Engineering Survey Suite"
+    Manufacturer="Engineering Survey Suite"
+    Version="1.0.0.0"
+    UpgradeCode="7B6F5C4E-8A1B-4C5E-A2D1-1F8E3B9C0D10"
+    Scope="perUser">
+    <MajorUpgrade DowngradeErrorMessage="A newer version of Engineering Survey Suite is already installed." />
+    <MediaTemplate EmbedCab="yes" />
+
+    <StandardDirectory Id="LocalAppDataFolder">
+      <Directory Id="INSTALLFOLDER" Name="EngineeringSurveySuite" />
+    </StandardDirectory>
+
+    <StandardDirectory Id="ProgramMenuFolder">
+      <Directory Id="AppMenuFolder" Name="Engineering Survey Suite" />
+    </StandardDirectory>
+
+    <Feature Id="MainApplication" Title="Engineering Survey Suite Core" Level="1">
+      <ComponentGroupRef Id="SuiteFiles" />
+    </Feature>
+
+    <ComponentGroup Id="SuiteFiles" Directory="INSTALLFOLDER">
+      <Files Include="..\dist\**" />
+      <Files Include="..\docs\**" />
+      <File Source="..\version.json" />
+      <File Source="..\CHANGELOG.md" />
+      <File Source="..\LICENSE" />
+    </ComponentGroup>
+  </Package>
+</Wix>

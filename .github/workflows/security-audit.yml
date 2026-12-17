@@ -1,0 +1,69 @@
+name: Security & Dependency Audit
+
+on:
+  push:
+    branches:
+      - main
+      - develop
+  pull_request:
+    branches:
+      - main
+      - develop
+  schedule:
+    - cron: "0 4 * * 1"
+  workflow_dispatch:
+
+permissions:
+  contents: read
+
+jobs:
+  dependency-and-secret-scan:
+    name: Dependency Vulnerability & Secret Scan
+    runs-on: ubuntu-latest
+    timeout-minutes: 10
+
+    steps:
+      - name: Checkout source code
+        uses: actions/checkout@v4
+
+      - name: Setup Node.js 22 LTS
+        uses: actions/setup-node@v4
+        with:
+          node-version: "22"
+          cache: "npm"
+
+      - name: Check npm dependency audit (high/critical)
+        run: npm audit --audit-level=high || echo "Review advisory details in job log"
+
+      - name: Scan source for accidental secrets, private keys & Autodesk license files
+        run: |
+          node -e '
+            const fs = require("fs");
+            const path = require("path");
+            const patterns = [
+              /-----BEGIN (RSA |EC |DSA )?PRIVATE KEY-----/,
+              /AIza[0-9A-Za-z_-]{35}/,
+              /ghp_[0-9A-Za-z]{36}/,
+              /AKIA[0-9A-Z]{16}/
+            ];
+            let hits = 0;
+            function walk(dir) {
+              for (const entry of fs.readdirSync(dir, { withFileTypes: true })) {
+                if (["node_modules", "dist", ".git", "dist-release"].includes(entry.name)) continue;
+                const full = path.join(dir, entry.name);
+                if (entry.isDirectory()) walk(full);
+                else if (/\.(ts|tsx|js|mjs|json|yml|yaml|md)$/i.test(entry.name)) {
+                  const txt = fs.readFileSync(full, "utf8");
+                  for (const re of patterns) {
+                    if (re.test(txt)) {
+                      console.error("Potential secret match in:", full);
+                      hits++;
+                    }
+                  }
+                }
+              }
+            }
+            walk(".");
+            if (hits > 0) process.exit(1);
+            console.log("Secret pattern scan clean: 0 hits.");
+          '

@@ -1,0 +1,12 @@
+name: Feature Request
+description: Propose an enhancement for Engineering Survey Suite
+title: "[Feature]: "
+labels: ["enhancement"]
+body:
+  - type: textarea
+    id: summary
+    attributes:
+      label: Engineering Workflow Need
+      description: Describe the surveying, CAD, Excel, or CI/CD improvement requested.
+    validations:
+      required: true

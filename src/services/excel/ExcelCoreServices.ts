@@ -1,0 +1,1597 @@
+import * as XLSX from 'xlsx';
+import {
+  cellKey,
+  colIndexToLetters,
+  ExcelFormulaService,
+  expandRangeToCoords,
+  parseA1Ref,
+  toA1Ref,
+} from './ExcelFormulaService';
+import { ExcelOoxmlPackageService, sanitizeExcelSheetName } from './ExcelOoxmlPackageService';
+import {
+  BorderStyleKind,
+  ExcelCellModel,
+  ExcelCellStyle,
+  ExcelChartSpec,
+  ExcelConditionalFormatRule,
+  ExcelDataValidationRule,
+  ExcelExportArtifact,
+  ExcelFileFormat,
+  ExcelHyperlink,
+  ExcelImportOptions,
+  ExcelImportResult,
+  ExcelLargeExportOptions,
+  ExcelNamedRange,
+  ExcelPageSetup,
+  ExcelProtectionSpec,
+  ExcelSummaryGroupResult,
+  ExcelTableSpec,
+  ExcelWorkbookModel,
+  ExcelWorkbookProperties,
+  ExcelWorksheetModel,
+  HorizontalAlign,
+} from './types';
+
+export const EXCEL_HARD_MAX_ROWS_PER_SHEET = 1048576;
+export const EXCEL_HARD_MAX_COLS_PER_SHEET = 16384;
+
+export function createDefaultPageSetup(): ExcelPageSetup {
+  return {
+    paperSize: 'A4',
+    orientation: 'landscape',
+    marginTopIn: 0.75,
+    marginBottomIn: 0.75,
+    marginLeftIn: 0.6,
+    marginRightIn: 0.6,
+    marginHeaderIn: 0.3,
+    marginFooterIn: 0.3,
+    printArea: undefined,
+    printTitleRows: '1:1',
+    rowPageBreaks: [],
+    headerText: '&LEngineering Survey Suite v1.0&R&F',
+    footerText: '&L&D &T&RPage &P of &N',
+    fitToWidth: 1,
+    fitToHeight: 0,
+    gridLines: true,
+  };
+}
+
+export function createDefaultProtection(): ExcelProtectionSpec {
+  return {
+    sheetProtected: false,
+    allowSelectLockedCells: true,
+    allowSelectUnlockedCells: true,
+    allowSort: true,
+    allowAutoFilter: true,
+    allowFormatCells: false,
+    protectFormulas: false,
+    disclaimerAcceptedNote:
+      'Worksheet/workbook protection locks UI editing in Excel; it is NOT cryptographic encryption or strong security.',
+  };
+}
+
+export function createEmptyWorksheet(name: string, rowCount = 100, colCount = 16): ExcelWorksheetModel {
+  return {
+    id: `ws-${Date.now()}-${Math.random().toString(36).slice(2, 7)}`,
+    name,
+    hiddenState: 'visible',
+    rowCount,
+    colCount,
+    freezePanes: { row: 1, col: 0 },
+    colWidths: {},
+    rowHeights: {},
+    mergedRanges: [],
+    cells: {},
+    dataValidations: [],
+    conditionalFormats: [],
+    tables: [],
+    autoFilter: null,
+    charts: [],
+    hyperlinks: [],
+    pageSetup: createDefaultPageSetup(),
+    protection: createDefaultProtection(),
+  };
+}
+
+function parseScalarValue(raw: string): string | number | boolean | null {
+  const t = raw.trim();
+  if (t === '') return '';
+  if (/^(true|false)$/i.test(t)) return t.toLowerCase() === 'true';
+  if (/^-?\d+(\.\d+)?([eE][+-]?\d+)?$/.test(t)) {
+    const n = Number(t);
+    if (Number.isFinite(n)) return n;
+  }
+  return raw;
+}
+
+function cloneSheet(src: ExcelWorksheetModel, newName: string): ExcelWorksheetModel {
+  const clonedCells: Record<string, ExcelCellModel> = {};
+  for (const [k, v] of Object.entries(src.cells)) {
+    clonedCells[k] = { ...v, style: v.style ? { ...v.style } : undefined };
+  }
+  return {
+    ...src,
+    id: `ws-${Date.now()}-${Math.random().toString(36).slice(2, 7)}`,
+    name: newName,
+    colWidths: { ...src.colWidths },
+    rowHeights: { ...src.rowHeights },
+    mergedRanges: [...src.mergedRanges],
+    cells: clonedCells,
+    dataValidations: src.dataValidations.map((d) => ({ ...d })),
+    conditionalFormats: src.conditionalFormats.map((c) => ({ ...c })),
+    tables: src.tables.map((t) => ({ ...t })),
+    autoFilter: src.autoFilter ? { ...src.autoFilter, columnFilters: { ...src.autoFilter.columnFilters } } : null,
+    charts: src.charts.map((c) => ({ ...c, series: c.series.map((s) => ({ ...s })), position: { ...c.position } })),
+    hyperlinks: src.hyperlinks.map((h) => ({ ...h })),
+    pageSetup: { ...src.pageSetup, rowPageBreaks: [...src.pageSetup.rowPageBreaks] },
+    protection: { ...src.protection },
+  };
+}
+
+export const ExcelWorkbookService = {
+  createWorkbook(
+    fileName = 'Survey_Workbook.xlsx',
+    sheetNames: string[] = ['Survey_Data'],
+    properties?: Partial<ExcelWorkbookProperties>
+  ): ExcelWorkbookModel {
+    const used = new Set<string>();
+    const sheets = (sheetNames.length ? sheetNames : ['Sheet1']).map((n) =>
+      createEmptyWorksheet(sanitizeExcelSheetName(n, used))
+    );
+    const now = new Date().toISOString();
+    return {
+      id: `wb-${Date.now()}-${Math.random().toString(36).slice(2, 7)}`,
+      fileName: fileName.endsWith('.xlsx') ? fileName : `${fileName}.xlsx`,
+      sourceFormat: 'XLSX',
+      isOpen: true,
+      dirty: false,
+      lastSavedAt: null,
+      activeSheetId: sheets[0].id,
+      properties: {
+        title: fileName.replace(/\.(xlsx|xls|csv|txt)$/i, ''),
+        subject: 'Engineering Survey Suite Workbook',
+        author: 'Survey Engineer',
+        company: 'Engineering Survey Suite v1.0',
+        keywords: 'Survey, AutoCAD, Civil3D, Coordinates',
+        comments: 'Generated by Engineering Survey Suite Central Excel Engine.',
+        createdAt: now,
+        modifiedAt: now,
+        ...properties,
+      },
+      workbookProtected: false,
+      workbookStructureLocked: false,
+      sheets,
+      namedRanges: [],
+      importWarnings: [],
+    };
+  },
+
+  updateProperties(wb: ExcelWorkbookModel, patch: Partial<ExcelWorkbookProperties>): ExcelWorkbookModel {
+    return {
+      ...wb,
+      dirty: true,
+      properties: {
+        ...wb.properties,
+        ...patch,
+        modifiedAt: new Date().toISOString(),
+      },
+    };
+  },
+
+  closeWorkbook(wb: ExcelWorkbookModel): ExcelWorkbookModel {
+    return { ...wb, isOpen: false };
+  },
+
+  setActiveSheet(wb: ExcelWorkbookModel, sheetId: string): ExcelWorkbookModel {
+    if (!wb.sheets.some((s) => s.id === sheetId)) return wb;
+    return { ...wb, activeSheetId: sheetId };
+  },
+
+  recalculateAll(wb: ExcelWorkbookModel): ExcelWorkbookModel {
+    const nextSheets = wb.sheets.map((sheet) => {
+      const nextCells = { ...sheet.cells };
+      for (const [k, cell] of Object.entries(nextCells)) {
+        if (cell.formula) {
+          const res = ExcelFormulaService.evaluateFormula(cell.formula, sheet, wb.sheets, wb.namedRanges);
+          nextCells[k] = {
+            ...cell,
+            value: res.status === 'verified' ? res.value : res.status === 'error' ? res.value : null,
+            formulaStatus: res.status,
+            formulaMessage: res.message,
+          };
+        }
+      }
+      return { ...sheet, cells: nextCells };
+    });
+    return { ...wb, sheets: nextSheets };
+  },
+
+  setCellInput(
+    wb: ExcelWorkbookModel,
+    sheetId: string,
+    row: number,
+    col: number,
+    rawInput: string
+  ): ExcelWorkbookModel {
+    const trimmed = rawInput.trim();
+    const isFormula = trimmed.startsWith('=');
+    const updatedSheets = wb.sheets.map((s) => {
+      if (s.id !== sheetId) return s;
+      const key = cellKey(row, col);
+      const prev = s.cells[key];
+      const nextCells = { ...s.cells };
+      if (!isFormula) {
+        nextCells[key] = {
+          ...prev,
+          rawInput,
+          value: parseScalarValue(rawInput),
+          formula: undefined,
+          formulaStatus: 'none',
+          formulaMessage: undefined,
+        };
+      } else {
+        nextCells[key] = {
+          ...prev,
+          rawInput,
+          formula: trimmed,
+          value: null,
+          formulaStatus: 'deferred',
+        };
+      }
+      return {
+        ...s,
+        rowCount: Math.max(s.rowCount, row + 5),
+        colCount: Math.max(s.colCount, col + 2),
+        cells: nextCells,
+      };
+    });
+    return this.recalculateAll({ ...wb, dirty: true, sheets: updatedSheets });
+  },
+
+  populateMatrix(
+    sheet: ExcelWorksheetModel,
+    headers: string[],
+    rows: Array<Array<string | number | boolean | null>>,
+    headerStyle?: ExcelCellStyle
+  ): ExcelWorksheetModel {
+    const nextCells: Record<string, ExcelCellModel> = {};
+    const defaultHdrStyle: ExcelCellStyle = headerStyle || {
+      bold: true,
+      fontColor: '#FFFFFF',
+      fillColor: '#134B96',
+      hAlign: 'left',
+      borderStyle: 'thin',
+      borderColor: '#94A3B8',
+    };
+
+    headers.forEach((h, c) => {
+      nextCells[cellKey(0, c)] = {
+        rawInput: h,
+        value: h,
+        formulaStatus: 'none',
+        style: { ...defaultHdrStyle },
+      };
+    });
+
+    rows.forEach((rArr, rIdx) => {
+      const r = rIdx + 1;
+      rArr.forEach((val, c) => {
+        const sVal = val === null || val === undefined ? '' : String(val);
+        const isFormula = sVal.trim().startsWith('=');
+        nextCells[cellKey(r, c)] = {
+          rawInput: sVal,
+          value: isFormula ? null : val ?? '',
+          formula: isFormula ? sVal.trim() : undefined,
+          formulaStatus: isFormula ? 'deferred' : 'none',
+          style: typeof val === 'number' ? { hAlign: 'right' } : undefined,
+        };
+      });
+    });
+
+    return {
+      ...sheet,
+      rowCount: Math.max(25, rows.length + 10),
+      colCount: Math.max(8, headers.length + 2),
+      cells: nextCells,
+    };
+  },
+
+  extractSheetMatrix(sheet: ExcelWorksheetModel, maxRowsLimit?: number): {
+    headers: string[];
+    rows: Array<Array<string | number | boolean | null>>;
+    usedRows: number;
+    usedCols: number;
+  } {
+    let maxR = 0;
+    let maxC = 0;
+    for (const k of Object.keys(sheet.cells)) {
+      const [rs, cs] = k.split(',');
+      const r = parseInt(rs, 10);
+      const c = parseInt(cs, 10);
+      if (r > maxR) maxR = r;
+      if (c > maxC) maxC = c;
+    }
+    const effectiveMaxR = maxRowsLimit ? Math.min(maxR, maxRowsLimit) : maxR;
+    const headers: string[] = [];
+    for (let c = 0; c <= maxC; c++) {
+      const cell = sheet.cells[cellKey(0, c)];
+      headers.push(cell?.value !== null && cell?.value !== undefined && String(cell.value) !== '' ? String(cell.value) : `Col_${colIndexToLetters(c)}`);
+    }
+    const rows: Array<Array<string | number | boolean | null>> = [];
+    for (let r = 1; r <= effectiveMaxR; r++) {
+      const rowArr: Array<string | number | boolean | null> = [];
+      let anyNonEmpty = false;
+      for (let c = 0; c <= maxC; c++) {
+        const cell = sheet.cells[cellKey(r, c)];
+        const v = cell ? (cell.formula && cell.formulaStatus !== 'verified' ? cell.formula : cell.value) : '';
+        if (v !== '' && v !== null && v !== undefined) anyNonEmpty = true;
+        rowArr.push(v ?? '');
+      }
+      if (anyNonEmpty) rows.push(rowArr);
+    }
+    return { headers, rows, usedRows: maxR + 1, usedCols: maxC + 1 };
+  },
+};
+
+export const ExcelWorksheetService = {
+  addSheet(wb: ExcelWorkbookModel, name?: string): ExcelWorkbookModel {
+    const used = new Set(wb.sheets.map((s) => s.name.toLowerCase()));
+    const safeName = sanitizeExcelSheetName(name || `Sheet${wb.sheets.length + 1}`, used);
+    const next = createEmptyWorksheet(safeName);
+    return {
+      ...wb,
+      dirty: true,
+      activeSheetId: next.id,
+      sheets: [...wb.sheets, next],
+    };
+  },
+
+  renameSheet(wb: ExcelWorkbookModel, sheetId: string, newName: string): { workbook: ExcelWorkbookModel; error?: string } {
+    if (wb.workbookStructureLocked) {
+      return { workbook: wb, error: 'Workbook structure is locked. Unlock protection before renaming worksheets.' };
+    }
+    const clean = newName.replace(/[\\/?*[\]:]/g, '_').trim().slice(0, 31);
+    if (!clean) return { workbook: wb, error: 'Worksheet name cannot be empty.' };
+    const dup = wb.sheets.some((s) => s.id !== sheetId && s.name.toLowerCase() === clean.toLowerCase());
+    if (dup) return { workbook: wb, error: `Worksheet "${clean}" already exists.` };
+    const oldSheet = wb.sheets.find((s) => s.id === sheetId);
+    const oldName = oldSheet?.name;
+    return {
+      workbook: {
+        ...wb,
+        dirty: true,
+        sheets: wb.sheets.map((s) => (s.id === sheetId ? { ...s, name: clean } : s)),
+        namedRanges: wb.namedRanges.map((nr) => (nr.sheetName === oldName ? { ...nr, sheetName: clean } : nr)),
+      },
+    };
+  },
+
+  deleteSheet(wb: ExcelWorkbookModel, sheetId: string): { workbook: ExcelWorkbookModel; error?: string } {
+    if (wb.workbookStructureLocked) {
+      return { workbook: wb, error: 'Workbook structure is locked.' };
+    }
+    if (wb.sheets.length <= 1) {
+      return { workbook: wb, error: 'A workbook must retain at least one worksheet.' };
+    }
+    const remaining = wb.sheets.filter((s) => s.id !== sheetId);
+    return {
+      workbook: {
+        ...wb,
+        dirty: true,
+        activeSheetId: wb.activeSheetId === sheetId ? remaining[0].id : wb.activeSheetId,
+        sheets: remaining,
+      },
+    };
+  },
+
+  copySheet(wb: ExcelWorkbookModel, sheetId: string): ExcelWorkbookModel {
+    const target = wb.sheets.find((s) => s.id === sheetId);
+    if (!target) return wb;
+    const used = new Set(wb.sheets.map((s) => s.name.toLowerCase()));
+    const copyName = sanitizeExcelSheetName(`${target.name}_Copy`, used);
+    const cloned = cloneSheet(target, copyName);
+    return {
+      ...wb,
+      dirty: true,
+      activeSheetId: cloned.id,
+      sheets: [...wb.sheets, cloned],
+    };
+  },
+
+  moveSheet(wb: ExcelWorkbookModel, sheetId: string, direction: -1 | 1): ExcelWorkbookModel {
+    if (wb.workbookStructureLocked) return wb;
+    const idx = wb.sheets.findIndex((s) => s.id === sheetId);
+    if (idx < 0) return wb;
+    const nextIdx = idx + direction;
+    if (nextIdx < 0 || nextIdx >= wb.sheets.length) return wb;
+    const copy = [...wb.sheets];
+    const [moved] = copy.splice(idx, 1);
+    copy.splice(nextIdx, 0, moved);
+    return { ...wb, dirty: true, sheets: copy };
+  },
+
+  setHiddenState(wb: ExcelWorkbookModel, sheetId: string, state: 'visible' | 'hidden' | 'veryHidden'): ExcelWorkbookModel {
+    const visibleCount = wb.sheets.filter((s) => s.id !== sheetId && s.hiddenState === 'visible').length;
+    if (state !== 'visible' && visibleCount === 0) return wb;
+    const sheets = wb.sheets.map((s) => (s.id === sheetId ? { ...s, hiddenState: state } : s));
+    const nextActive =
+      wb.activeSheetId === sheetId && state !== 'visible'
+        ? sheets.find((s) => s.hiddenState === 'visible')?.id || wb.activeSheetId
+        : wb.activeSheetId;
+    return { ...wb, dirty: true, activeSheetId: nextActive, sheets };
+  },
+
+  setTabColor(wb: ExcelWorkbookModel, sheetId: string, hexColor?: string): ExcelWorkbookModel {
+    return {
+      ...wb,
+      dirty: true,
+      sheets: wb.sheets.map((s) => (s.id === sheetId ? { ...s, tabColor: hexColor } : s)),
+    };
+  },
+
+  clearSheet(wb: ExcelWorkbookModel, sheetId: string, mode: 'values' | 'formatting' | 'all'): ExcelWorkbookModel {
+    return {
+      ...wb,
+      dirty: true,
+      sheets: wb.sheets.map((s) => {
+        if (s.id !== sheetId) return s;
+        if (mode === 'all') {
+          return { ...s, cells: {}, mergedRanges: [], conditionalFormats: [], dataValidations: [] };
+        }
+        const nextCells: Record<string, ExcelCellModel> = {};
+        for (const [k, c] of Object.entries(s.cells)) {
+          if (mode === 'values') {
+            if (c.style) nextCells[k] = { rawInput: '', value: '', style: c.style };
+          } else {
+            nextCells[k] = { ...c, style: undefined };
+          }
+        }
+        return {
+          ...s,
+          cells: nextCells,
+          conditionalFormats: mode === 'formatting' ? [] : s.conditionalFormats,
+        };
+      }),
+    };
+  },
+};
+
+export const ExcelCellFormattingService = {
+  applyStyleToRange(
+    wb: ExcelWorkbookModel,
+    sheetId: string,
+    rangeRef: string,
+    stylePatch: Partial<ExcelCellStyle>
+  ): ExcelWorkbookModel {
+    const coords = expandRangeToCoords(rangeRef);
+    if (coords.length === 0) return wb;
+    return {
+      ...wb,
+      dirty: true,
+      sheets: wb.sheets.map((s) => {
+        if (s.id !== sheetId) return s;
+        const nextCells = { ...s.cells };
+        for (const { row, col } of coords) {
+          const k = cellKey(row, col);
+          const existing = nextCells[k] || { rawInput: '', value: '' };
+          nextCells[k] = {
+            ...existing,
+            style: { ...existing.style, ...stylePatch },
+          };
+        }
+        return { ...s, cells: nextCells };
+      }),
+    };
+  },
+
+  setNumberFormat(wb: ExcelWorkbookModel, sheetId: string, rangeRef: string, formatCode: string): ExcelWorkbookModel {
+    return this.applyStyleToRange(wb, sheetId, rangeRef, { numberFormat: formatCode });
+  },
+
+  setBorders(wb: ExcelWorkbookModel, sheetId: string, rangeRef: string, borderStyle: BorderStyleKind, borderColor = '#64748B'): ExcelWorkbookModel {
+    return this.applyStyleToRange(wb, sheetId, rangeRef, { borderStyle, borderColor });
+  },
+
+  setAlignment(
+    wb: ExcelWorkbookModel,
+    sheetId: string,
+    rangeRef: string,
+    hAlign: HorizontalAlign,
+    wrapText = false,
+    indent = 0
+  ): ExcelWorkbookModel {
+    return this.applyStyleToRange(wb, sheetId, rangeRef, { hAlign, wrapText, indent });
+  },
+
+  setColumnWidth(wb: ExcelWorkbookModel, sheetId: string, colIdx: number, widthChars: number): ExcelWorkbookModel {
+    return {
+      ...wb,
+      dirty: true,
+      sheets: wb.sheets.map((s) =>
+        s.id === sheetId
+          ? { ...s, colWidths: { ...s.colWidths, [colIdx]: Math.max(6, Math.min(80, widthChars)) } }
+          : s
+      ),
+    };
+  },
+
+  setRowHeight(wb: ExcelWorkbookModel, sheetId: string, rowIdx: number, heightPt: number): ExcelWorkbookModel {
+    return {
+      ...wb,
+      dirty: true,
+      sheets: wb.sheets.map((s) =>
+        s.id === sheetId
+          ? { ...s, rowHeights: { ...s.rowHeights, [rowIdx]: Math.max(14, Math.min(120, heightPt)) } }
+          : s
+      ),
+    };
+  },
+
+  mergeRange(wb: ExcelWorkbookModel, sheetId: string, rangeRef: string): ExcelWorkbookModel {
+    const clean = rangeRef.toUpperCase().trim();
+    if (!clean.includes(':')) return wb;
+    return {
+      ...wb,
+      dirty: true,
+      sheets: wb.sheets.map((s) =>
+        s.id === sheetId && !s.mergedRanges.includes(clean)
+          ? { ...s, mergedRanges: [...s.mergedRanges, clean] }
+          : s
+      ),
+    };
+  },
+
+  unmergeRange(wb: ExcelWorkbookModel, sheetId: string, rangeRef: string): ExcelWorkbookModel {
+    const clean = rangeRef.toUpperCase().trim();
+    return {
+      ...wb,
+      dirty: true,
+      sheets: wb.sheets.map((s) =>
+        s.id === sheetId
+          ? { ...s, mergedRanges: s.mergedRanges.filter((m) => m.toUpperCase() !== clean) }
+          : s
+      ),
+    };
+  },
+
+  formatCellDisplayValue(cell: ExcelCellModel | undefined): string {
+    if (!cell) return '';
+    if (cell.formula && cell.formulaStatus === 'deferred') {
+      return `${cell.formula} [Deferred]`;
+    }
+    const v = cell.value;
+    if (v === null || v === undefined) return '';
+    const fmt = cell.style?.numberFormat;
+    if (typeof v === 'number' && Number.isFinite(v) && fmt && fmt !== 'General') {
+      if (fmt.includes('%')) {
+        const dec = fmt.match(/\.([0#]+)/)?.[1].length ?? 1;
+        return `${(v * 100).toFixed(dec)}%`;
+      }
+      if (fmt.includes('E+')) {
+        return v.toExponential(2).toUpperCase();
+      }
+      if (fmt.startsWith('$') || fmt.includes('#,##0')) {
+        const dec = fmt.match(/\.([0#]+)/)?.[1].length ?? 2;
+        const formatted = v.toLocaleString(undefined, { minimumFractionDigits: dec, maximumFractionDigits: dec });
+        return fmt.startsWith('$') ? `$${formatted}` : formatted;
+      }
+      const decMatch = fmt.match(/0\.(0+)/);
+      if (decMatch) {
+        return v.toFixed(decMatch[1].length);
+      }
+    }
+    return String(v);
+  },
+};
+
+export const ExcelDataValidationService = {
+  addRule(wb: ExcelWorkbookModel, sheetId: string, rule: Omit<ExcelDataValidationRule, 'id'>): ExcelWorkbookModel {
+    const full: ExcelDataValidationRule = {
+      ...rule,
+      id: `dv-${Date.now()}-${Math.random().toString(36).slice(2, 6)}`,
+    };
+    return {
+      ...wb,
+      dirty: true,
+      sheets: wb.sheets.map((s) =>
+        s.id === sheetId ? { ...s, dataValidations: [...s.dataValidations, full] } : s
+      ),
+    };
+  },
+
+  removeRule(wb: ExcelWorkbookModel, sheetId: string, ruleId: string): ExcelWorkbookModel {
+    return {
+      ...wb,
+      dirty: true,
+      sheets: wb.sheets.map((s) =>
+        s.id === sheetId ? { ...s, dataValidations: s.dataValidations.filter((r) => r.id !== ruleId) } : s
+      ),
+    };
+  },
+
+  validateCellValue(
+    sheet: ExcelWorksheetModel,
+    row: number,
+    col: number,
+    val: string | number | boolean | null
+  ): { valid: boolean; rule?: ExcelDataValidationRule; message?: string } {
+    for (const rule of sheet.dataValidations) {
+      const coords = expandRangeToCoords(rule.sqref);
+      const applies = coords.some((pt) => pt.row === row && pt.col === col);
+      if (!applies) continue;
+      const sVal = val === null || val === undefined ? '' : String(val).trim();
+      if (sVal === '') {
+        if (rule.allowBlank === false) {
+          return { valid: false, rule, message: rule.errorMessage || 'Value cannot be blank.' };
+        }
+        continue;
+      }
+      if (rule.type === 'list') {
+        const choices = rule.formula1.split(',').map((x) => x.trim());
+        if (!choices.some((c) => c.toLowerCase() === sVal.toLowerCase())) {
+          return {
+            valid: false,
+            rule,
+            message: rule.errorMessage || `Must match dropdown list: ${choices.join(', ')}`,
+          };
+        }
+      } else if (rule.type === 'whole' || rule.type === 'decimal') {
+        const num = Number(sVal);
+        if (!Number.isFinite(num) || (rule.type === 'whole' && !Number.isInteger(num))) {
+          return { valid: false, rule, message: rule.errorMessage || `Expected valid ${rule.type} number.` };
+        }
+        const f1 = Number(rule.formula1);
+        const f2 = rule.formula2 !== undefined ? Number(rule.formula2) : NaN;
+        const op = rule.operator || 'between';
+        let ok = true;
+        if (op === 'between' && Number.isFinite(f1) && Number.isFinite(f2)) ok = num >= f1 && num <= f2;
+        else if (op === 'greaterThan' && Number.isFinite(f1)) ok = num > f1;
+        else if (op === 'greaterThanOrEqual' && Number.isFinite(f1)) ok = num >= f1;
+        else if (op === 'lessThan' && Number.isFinite(f1)) ok = num < f1;
+        else if (op === 'lessThanOrEqual' && Number.isFinite(f1)) ok = num <= f1;
+        else if (op === 'equal' && Number.isFinite(f1)) ok = num === f1;
+        if (!ok) {
+          return {
+            valid: false,
+            rule,
+            message: rule.errorMessage || `Value ${num} violates ${op} (${rule.formula1}${rule.formula2 ? `..${rule.formula2}` : ''}).`,
+          };
+        }
+      } else if (rule.type === 'textLength') {
+        const len = sVal.length;
+        const f1 = Number(rule.formula1);
+        const f2 = rule.formula2 ? Number(rule.formula2) : Infinity;
+        if (rule.operator === 'between' && (len < f1 || len > f2)) {
+          return { valid: false, rule, message: rule.errorMessage || `Text length must be ${f1}..${f2}.` };
+        }
+      } else if (rule.type === 'date') {
+        if (Number.isNaN(Date.parse(sVal))) {
+          return { valid: false, rule, message: rule.errorMessage || 'Expected valid date (YYYY-MM-DD).' };
+        }
+      }
+    }
+    return { valid: true };
+  },
+};
+
+export const ExcelConditionalFormattingService = {
+  addRule(wb: ExcelWorkbookModel, sheetId: string, rule: Omit<ExcelConditionalFormatRule, 'id'>): ExcelWorkbookModel {
+    const full: ExcelConditionalFormatRule = {
+      ...rule,
+      id: `cf-${Date.now()}-${Math.random().toString(36).slice(2, 6)}`,
+    };
+    return {
+      ...wb,
+      dirty: true,
+      sheets: wb.sheets.map((s) =>
+        s.id === sheetId
+          ? { ...s, conditionalFormats: [...s.conditionalFormats, full].sort((a, b) => a.priority - b.priority) }
+          : s
+      ),
+    };
+  },
+
+  removeRule(wb: ExcelWorkbookModel, sheetId: string, ruleId: string): ExcelWorkbookModel {
+    return {
+      ...wb,
+      dirty: true,
+      sheets: wb.sheets.map((s) =>
+        s.id === sheetId
+          ? { ...s, conditionalFormats: s.conditionalFormats.filter((r) => r.id !== ruleId) }
+          : s
+      ),
+    };
+  },
+
+  /**
+   * Evaluates runtime cell highlight & optional Data Bar width % for grid preview
+   */
+  evaluateCellFormatting(
+    sheet: ExcelWorksheetModel,
+    row: number,
+    col: number,
+    cell: ExcelCellModel | undefined
+  ): { fillColor?: string; fontColor?: string; bold?: boolean; dataBarPct?: number; dataBarColor?: string } {
+    const out: { fillColor?: string; fontColor?: string; bold?: boolean; dataBarPct?: number; dataBarColor?: string } = {};
+    const val = cell?.value;
+    const strVal = val === null || val === undefined ? '' : String(val);
+    const numVal = typeof val === 'number' ? val : strVal.trim() !== '' && Number.isFinite(Number(strVal)) ? Number(strVal) : null;
+
+    for (const rule of sheet.conditionalFormats) {
+      const coords = expandRangeToCoords(rule.sqref);
+      const inRange = coords.some((p) => p.row === row && p.col === col);
+      if (!inRange) continue;
+
+      let matched = false;
+      if (rule.type === 'containsBlanks') matched = strVal.trim() === '';
+      else if (rule.type === 'notContainsBlanks') matched = strVal.trim() !== '';
+      else if (rule.type === 'containsText') matched = strVal.toLowerCase().includes((rule.text || '').toLowerCase());
+      else if (rule.type === 'equal') matched = strVal.toLowerCase() === (rule.formula1 || '').toLowerCase();
+      else if (rule.type === 'greaterThan' && numVal !== null) matched = numVal > Number(rule.formula1 || 0);
+      else if (rule.type === 'lessThan' && numVal !== null) matched = numVal < Number(rule.formula1 || 0);
+      else if (rule.type === 'between' && numVal !== null)
+        matched = numVal >= Number(rule.formula1 || 0) && numVal <= Number(rule.formula2 || 0);
+      else if (rule.type === 'duplicateValues' || rule.type === 'uniqueValues') {
+        if (strVal.trim() !== '') {
+          let count = 0;
+          for (const pt of coords) {
+            const c = sheet.cells[cellKey(pt.row, pt.col)];
+            if (c && String(c.value ?? '').trim() === strVal.trim()) count++;
+          }
+          matched = rule.type === 'duplicateValues' ? count > 1 : count === 1;
+        }
+      } else if (rule.type === 'dataBar' && numVal !== null) {
+        const nums = coords
+          .map((pt) => {
+            const c = sheet.cells[cellKey(pt.row, pt.col)];
+            const n = c ? Number(c.value) : NaN;
+            return Number.isFinite(n) ? n : null;
+          })
+          .filter((x): x is number => x !== null);
+        const min = Math.min(...nums, 0);
+        const max = Math.max(...nums, 1);
+        out.dataBarPct = max > min ? Math.max(4, Math.min(100, ((numVal - min) / (max - min)) * 100)) : 50;
+        out.dataBarColor = rule.barColor || '#3B82F6';
+      } else if (rule.type === 'colorScale' && numVal !== null) {
+        const nums = coords
+          .map((pt) => Number(sheet.cells[cellKey(pt.row, pt.col)]?.value))
+          .filter((x) => Number.isFinite(x));
+        const min = Math.min(...nums);
+        const max = Math.max(...nums);
+        const t = max > min ? (numVal - min) / (max - min) : 0.5;
+        out.fillColor = t > 0.66 ? rule.scaleMaxColor || '#BBF7D0' : t > 0.33 ? rule.scaleMidColor || '#FEF08A' : rule.scaleMinColor || '#FECACA';
+      }
+
+      if (matched) {
+        if (rule.fillColor) out.fillColor = rule.fillColor;
+        if (rule.fontColor) out.fontColor = rule.fontColor;
+        if (rule.bold) out.bold = true;
+      }
+    }
+    return out;
+  },
+};
+
+export const ExcelTableService = {
+  createTable(wb: ExcelWorkbookModel, sheetId: string, spec: Omit<ExcelTableSpec, 'id'>): ExcelWorkbookModel {
+    const tbl: ExcelTableSpec = {
+      ...spec,
+      id: `tbl-${Date.now()}-${Math.random().toString(36).slice(2, 6)}`,
+    };
+    return {
+      ...wb,
+      dirty: true,
+      sheets: wb.sheets.map((s) =>
+        s.id === sheetId
+          ? {
+              ...s,
+              tables: [...s.tables, tbl],
+              autoFilter: s.autoFilter || { ref: tbl.ref, columnFilters: {} },
+            }
+          : s
+      ),
+    };
+  },
+
+  deleteTable(wb: ExcelWorkbookModel, sheetId: string, tableId: string): ExcelWorkbookModel {
+    return {
+      ...wb,
+      dirty: true,
+      sheets: wb.sheets.map((s) =>
+        s.id === sheetId ? { ...s, tables: s.tables.filter((t) => t.id !== tableId) } : s
+      ),
+    };
+  },
+
+  renameTable(wb: ExcelWorkbookModel, sheetId: string, tableId: string, nextName: string): ExcelWorkbookModel {
+    const clean = nextName.replace(/\s+/g, '_').replace(/[^A-Za-z0-9_]/g, '') || 'SurveyTable';
+    return {
+      ...wb,
+      dirty: true,
+      sheets: wb.sheets.map((s) =>
+        s.id === sheetId
+          ? { ...s, tables: s.tables.map((t) => (t.id === tableId ? { ...t, name: clean, displayName: clean } : t)) }
+          : s
+      ),
+    };
+  },
+};
+
+export const ExcelFilterService = {
+  setFreezePanes(wb: ExcelWorkbookModel, sheetId: string, row: number, col: number): ExcelWorkbookModel {
+    return {
+      ...wb,
+      dirty: true,
+      sheets: wb.sheets.map((s) => (s.id === sheetId ? { ...s, freezePanes: { row, col } } : s)),
+    };
+  },
+
+  setAutoFilter(wb: ExcelWorkbookModel, sheetId: string, ref: string | null): ExcelWorkbookModel {
+    return {
+      ...wb,
+      dirty: true,
+      sheets: wb.sheets.map((s) =>
+        s.id === sheetId ? { ...s, autoFilter: ref ? { ref, columnFilters: {} } : null } : s
+      ),
+    };
+  },
+
+  autoFitColumns(wb: ExcelWorkbookModel, sheetId: string): ExcelWorkbookModel {
+    const sheet = wb.sheets.find((s) => s.id === sheetId);
+    if (!sheet) return wb;
+    const widths: Record<number, number> = { ...sheet.colWidths };
+    for (const [k, cell] of Object.entries(sheet.cells)) {
+      const c = parseInt(k.split(',')[1], 10);
+      const len = String(ExcelCellFormattingService.formatCellDisplayValue(cell)).length;
+      widths[c] = Math.min(48, Math.max(widths[c] || 10, len + 4));
+    }
+    return {
+      ...wb,
+      dirty: true,
+      sheets: wb.sheets.map((s) => (s.id === sheetId ? { ...s, colWidths: widths } : s)),
+    };
+  },
+
+  sortSheetByColumns(
+    wb: ExcelWorkbookModel,
+    sheetId: string,
+    sortKeys: Array<{ colIdx: number; asc: boolean }>,
+    headerRowIdx = 0
+  ): ExcelWorkbookModel {
+    if (sortKeys.length === 0) return wb;
+    const sheet = wb.sheets.find((s) => s.id === sheetId);
+    if (!sheet) return wb;
+
+    let maxR = headerRowIdx;
+    let maxC = 0;
+    for (const k of Object.keys(sheet.cells)) {
+      const [rs, cs] = k.split(',');
+      const r = parseInt(rs, 10);
+      const c = parseInt(cs, 10);
+      if (r > maxR) maxR = r;
+      if (c > maxC) maxC = c;
+    }
+    if (maxR <= headerRowIdx) return wb;
+
+    const dataRows: Array<Array<ExcelCellModel | undefined>> = [];
+    for (let r = headerRowIdx + 1; r <= maxR; r++) {
+      const rowCells: Array<ExcelCellModel | undefined> = [];
+      let hasAny = false;
+      for (let c = 0; c <= maxC; c++) {
+        const cell = sheet.cells[cellKey(r, c)];
+        if (cell && String(cell.value ?? '') !== '') hasAny = true;
+        rowCells.push(cell);
+      }
+      if (hasAny) dataRows.push(rowCells);
+    }
+
+    dataRows.sort((rowA, rowB) => {
+      for (const key of sortKeys) {
+        const va = rowA[key.colIdx]?.value ?? '';
+        const vb = rowB[key.colIdx]?.value ?? '';
+        const na = typeof va === 'number' ? va : Number(va);
+        const nb = typeof vb === 'number' ? vb : Number(vb);
+        let cmp = 0;
+        if (Number.isFinite(na) && Number.isFinite(nb) && String(va).trim() !== '' && String(vb).trim() !== '') {
+          cmp = na - nb;
+        } else {
+          cmp = String(va).localeCompare(String(vb), undefined, { numeric: true });
+        }
+        if (cmp !== 0) return key.asc ? cmp : -cmp;
+      }
+      return 0;
+    });
+
+    const nextCells: Record<string, ExcelCellModel> = {};
+    // Keep header rows intact
+    for (const [k, cell] of Object.entries(sheet.cells)) {
+      const r = parseInt(k.split(',')[0], 10);
+      if (r <= headerRowIdx) nextCells[k] = cell;
+    }
+    dataRows.forEach((rCells, idx) => {
+      const targetR = headerRowIdx + 1 + idx;
+      rCells.forEach((cell, c) => {
+        if (cell) nextCells[cellKey(targetR, c)] = cell;
+      });
+    });
+
+    return ExcelWorkbookService.recalculateAll({
+      ...wb,
+      dirty: true,
+      sheets: wb.sheets.map((s) => (s.id === sheetId ? { ...s, cells: nextCells } : s)),
+    });
+  },
+};
+
+export const ExcelNamedRangeService = {
+  upsertNamedRange(wb: ExcelWorkbookModel, nr: Omit<ExcelNamedRange, 'id'> & { id?: string }): ExcelWorkbookModel {
+    const cleanName = nr.name.replace(/\s+/g, '_').replace(/[^A-Za-z0-9_.]/g, '');
+    if (!cleanName) return wb;
+    const item: ExcelNamedRange = {
+      ...nr,
+      id: nr.id || `nr-${Date.now()}-${Math.random().toString(36).slice(2, 6)}`,
+      name: cleanName,
+    };
+    const exists = wb.namedRanges.some((x) => x.id === item.id || x.name.toLowerCase() === cleanName.toLowerCase());
+    return {
+      ...wb,
+      dirty: true,
+      namedRanges: exists
+        ? wb.namedRanges.map((x) => (x.id === item.id || x.name.toLowerCase() === cleanName.toLowerCase() ? item : x))
+        : [...wb.namedRanges, item],
+    };
+  },
+
+  deleteNamedRange(wb: ExcelWorkbookModel, id: string): ExcelWorkbookModel {
+    return {
+      ...wb,
+      dirty: true,
+      namedRanges: wb.namedRanges.filter((x) => x.id !== id),
+    };
+  },
+};
+
+export const ExcelHyperlinkService = {
+  addHyperlink(
+    wb: ExcelWorkbookModel,
+    sheetId: string,
+    cellRef: string,
+    target: string,
+    tooltip?: string
+  ): { workbook: ExcelWorkbookModel; error?: string } {
+    const cleanTarget = target.trim();
+    const isInternal = cleanTarget.startsWith('#');
+    if (isInternal) {
+      const targetSheetName = cleanTarget.slice(1).split('!')[0].replace(/^'|'$/g, '');
+      if (!wb.sheets.some((s) => s.name.toLowerCase() === targetSheetName.toLowerCase())) {
+        return { workbook: wb, error: `Target worksheet "${targetSheetName}" not found for internal hyperlink.` };
+      }
+    } else if (!/^https?:\/\/|^mailto:/i.test(cleanTarget)) {
+      return { workbook: wb, error: 'External hyperlinks must start with https://, http://, or mailto: (or #Sheet!A1 for internal links).' };
+    }
+
+    const link: ExcelHyperlink = {
+      id: `hl-${Date.now()}-${Math.random().toString(36).slice(2, 6)}`,
+      cellRef: cellRef.toUpperCase(),
+      target: cleanTarget,
+      tooltip,
+      isInternal,
+    };
+    const pos = parseA1Ref(link.cellRef);
+    let nextWb: ExcelWorkbookModel = {
+      ...wb,
+      dirty: true,
+      sheets: wb.sheets.map((s) =>
+        s.id === sheetId
+          ? {
+              ...s,
+              hyperlinks: [...s.hyperlinks.filter((h) => h.cellRef !== link.cellRef), link],
+            }
+          : s
+      ),
+    };
+    if (pos) {
+      nextWb = ExcelCellFormattingService.applyStyleToRange(nextWb, sheetId, link.cellRef, {
+        fontColor: '#1D4ED8',
+        underline: true,
+      });
+    }
+    return { workbook: nextWb };
+  },
+
+  removeHyperlink(wb: ExcelWorkbookModel, sheetId: string, id: string): ExcelWorkbookModel {
+    return {
+      ...wb,
+      dirty: true,
+      sheets: wb.sheets.map((s) =>
+        s.id === sheetId ? { ...s, hyperlinks: s.hyperlinks.filter((h) => h.id !== id) } : s
+      ),
+    };
+  },
+};
+
+export const ExcelPrintService = {
+  updatePageSetup(wb: ExcelWorkbookModel, sheetId: string, patch: Partial<ExcelPageSetup>): ExcelWorkbookModel {
+    return {
+      ...wb,
+      dirty: true,
+      sheets: wb.sheets.map((s) => (s.id === sheetId ? { ...s, pageSetup: { ...s.pageSetup, ...patch } } : s)),
+    };
+  },
+};
+
+export const ExcelProtectionService = {
+  setSheetProtection(wb: ExcelWorkbookModel, sheetId: string, patch: Partial<ExcelProtectionSpec>): ExcelWorkbookModel {
+    return {
+      ...wb,
+      dirty: true,
+      sheets: wb.sheets.map((s) => (s.id === sheetId ? { ...s, protection: { ...s.protection, ...patch } } : s)),
+    };
+  },
+
+  setWorkbookStructureLock(wb: ExcelWorkbookModel, locked: boolean): ExcelWorkbookModel {
+    return {
+      ...wb,
+      dirty: true,
+      workbookProtected: locked,
+      workbookStructureLocked: locked,
+    };
+  },
+
+  canEditCell(wb: ExcelWorkbookModel, sheet: ExcelWorksheetModel, row: number, col: number): { allowed: boolean; reason?: string } {
+    if (!sheet.protection.sheetProtected) return { allowed: true };
+    const cell = sheet.cells[cellKey(row, col)];
+    if (sheet.protection.protectFormulas && cell?.formula) {
+      return { allowed: false, reason: 'Formula cell is protected in this worksheet.' };
+    }
+    if (cell?.locked !== false) {
+      return { allowed: false, reason: 'Cell is locked by worksheet protection (disable Sheet Protection to edit).' };
+    }
+    return { allowed: true };
+  },
+};
+
+export const ExcelChartService = {
+  addChart(wb: ExcelWorkbookModel, sheetId: string, spec: Omit<ExcelChartSpec, 'id'>): ExcelWorkbookModel {
+    const ch: ExcelChartSpec = { ...spec, id: `ch-${Date.now()}-${Math.random().toString(36).slice(2, 6)}` };
+    return {
+      ...wb,
+      dirty: true,
+      sheets: wb.sheets.map((s) => (s.id === sheetId ? { ...s, charts: [...s.charts, ch] } : s)),
+    };
+  },
+
+  removeChart(wb: ExcelWorkbookModel, sheetId: string, chartId: string): ExcelWorkbookModel {
+    return {
+      ...wb,
+      dirty: true,
+      sheets: wb.sheets.map((s) =>
+        s.id === sheetId ? { ...s, charts: s.charts.filter((c) => c.id !== chartId) } : s
+      ),
+    };
+  },
+
+  extractChartSeriesData(
+    wb: ExcelWorkbookModel,
+    fallbackSheet: ExcelWorksheetModel,
+    chart: ExcelChartSpec
+  ): { categories: string[]; seriesData: Array<{ name: string; color: string; values: number[] }> } {
+    const resolveRangeVals = (rangeSpec: string) => {
+      const bang = rangeSpec.indexOf('!');
+      let targetSheet = fallbackSheet;
+      let cleanRef = rangeSpec;
+      if (bang > 0) {
+        const sName = rangeSpec.slice(0, bang).replace(/^'|'$/g, '');
+        targetSheet = wb.sheets.find((s) => s.name.toLowerCase() === sName.toLowerCase()) || fallbackSheet;
+        cleanRef = rangeSpec.slice(bang + 1);
+      }
+      const coords = expandRangeToCoords(cleanRef);
+      return coords.map((pt) => targetSheet.cells[cellKey(pt.row, pt.col)]?.value ?? '');
+    };
+
+    const categories = resolveRangeVals(chart.categoryRange).map((v) => String(v || '—'));
+    const seriesData = chart.series.map((s, idx) => ({
+      name: s.name,
+      color: s.colorHex || ['#1D4ED8', '#16A34A', '#D97706', '#DC2626', '#7C3AED'][idx % 5],
+      values: resolveRangeVals(s.valuesRange).map((v) => {
+        const n = Number(v);
+        return Number.isFinite(n) ? n : 0;
+      }),
+    }));
+
+    return { categories, seriesData };
+  },
+};
+
+export const ExcelPivotDataService = {
+  buildSummaryByGroup(
+    sheet: ExcelWorksheetModel,
+    groupColName: string,
+    valueColNames: string[]
+  ): ExcelSummaryGroupResult {
+    const { headers, rows } = ExcelWorkbookService.extractSheetMatrix(sheet);
+    const gIdx = Math.max(0, headers.indexOf(groupColName));
+    const vIndices = valueColNames.map((name) => ({ name, idx: headers.indexOf(name) })).filter((v) => v.idx >= 0);
+
+    const groups = new Map<
+      string,
+      { count: number; sums: Record<string, number>; mins: Record<string, number>; maxs: Record<string, number> }
+    >();
+    const grandSums: Record<string, number> = {};
+    vIndices.forEach((v) => (grandSums[v.name] = 0));
+
+    for (const r of rows) {
+      const key = String(r[gIdx] ?? '(Blank)').trim() || '(Blank)';
+      if (!groups.has(key)) {
+        const initSums: Record<string, number> = {};
+        const initMins: Record<string, number> = {};
+        const initMaxs: Record<string, number> = {};
+        vIndices.forEach((v) => {
+          initSums[v.name] = 0;
+          initMins[v.name] = Infinity;
+          initMaxs[v.name] = -Infinity;
+        });
+        groups.set(key, { count: 0, sums: initSums, mins: initMins, maxs: initMaxs });
+      }
+      const g = groups.get(key)!;
+      g.count++;
+      for (const v of vIndices) {
+        const num = Number(r[v.idx]);
+        if (Number.isFinite(num)) {
+          g.sums[v.name] += num;
+          if (num < g.mins[v.name]) g.mins[v.name] = num;
+          if (num > g.maxs[v.name]) g.maxs[v.name] = num;
+          grandSums[v.name] += num;
+        }
+      }
+    }
+
+    const summaryRows = Array.from(groups.entries()).map(([groupKey, g]) => {
+      const averages: Record<string, number> = {};
+      const mins: Record<string, number> = {};
+      const maxs: Record<string, number> = {};
+      for (const v of vIndices) {
+        averages[v.name] = g.count > 0 ? g.sums[v.name] / g.count : 0;
+        mins[v.name] = g.mins[v.name] === Infinity ? 0 : g.mins[v.name];
+        maxs[v.name] = g.maxs[v.name] === -Infinity ? 0 : g.maxs[v.name];
+      }
+      return { groupKey, count: g.count, sums: g.sums, averages, mins, maxs };
+    });
+
+    return {
+      groupColumn: headers[gIdx] || groupColName,
+      valueColumns: vIndices.map((v) => v.name),
+      rows: summaryRows,
+      grandTotalCount: rows.length,
+      grandSums,
+    };
+  },
+
+  addSummarySheetToWorkbook(
+    wb: ExcelWorkbookModel,
+    sourceSheetId: string,
+    groupColName: string,
+    valueColNames: string[]
+  ): ExcelWorkbookModel {
+    const src = wb.sheets.find((s) => s.id === sourceSheetId);
+    if (!src) return wb;
+    const summary = this.buildSummaryByGroup(src, groupColName, valueColNames);
+    const headers = [
+      `Group (${summary.groupColumn})`,
+      'Record Count',
+      ...summary.valueColumns.flatMap((c) => [`${c} (Sum)`, `${c} (Avg)`, `${c} (Min)`, `${c} (Max)`]),
+    ];
+
+    const safeSrc = src.name.includes(' ') ? `'${src.name}'` : src.name;
+    const srcExtracted = ExcelWorkbookService.extractSheetMatrix(src);
+    const gColIdx = Math.max(0, srcExtracted.headers.indexOf(summary.groupColumn));
+    const gColLet = colIndexToLetters(gColIdx);
+    const maxDataRow = srcExtracted.rows.length + 1;
+
+    const matrixRows: Array<Array<string | number>> = summary.rows.map((r, rIdx) => {
+      const targetRowNum = rIdx + 2;
+      const metricCells: Array<string | number> = [];
+      summary.valueColumns.forEach((colName) => {
+        const cIdx = srcExtracted.headers.indexOf(colName);
+        const cLet = colIndexToLetters(Math.max(0, cIdx));
+        metricCells.push(
+          `=SUMIF(${safeSrc}!$${gColLet}$2:$${gColLet}$${maxDataRow}, A${targetRowNum}, ${safeSrc}!$${cLet}$2:$${cLet}$${maxDataRow})`,
+          Number(r.averages[colName].toFixed(3)),
+          Number(r.mins[colName].toFixed(3)),
+          Number(r.maxs[colName].toFixed(3))
+        );
+      });
+      return [
+        r.groupKey,
+        `=COUNTIF(${safeSrc}!$${gColLet}$2:$${gColLet}$${maxDataRow}, A${targetRowNum})`,
+        ...metricCells,
+      ];
+    });
+
+    const grandRowNum = summary.rows.length + 2;
+    if (summary.rows.length > 0) {
+      matrixRows.push([
+        'GRAND TOTAL',
+        `=SUM(B2:B${grandRowNum - 1})`,
+        ...summary.valueColumns.flatMap((_, vIdx) => {
+          const sumColLet = colIndexToLetters(2 + vIdx * 4);
+          return [`=SUM(${sumColLet}2:${sumColLet}${grandRowNum - 1})`, '', '', ''];
+        }),
+      ]);
+    }
+
+    const used = new Set(wb.sheets.map((s) => s.name.toLowerCase()));
+    const sheetName = sanitizeExcelSheetName(`${src.name}_Summary`, used);
+    let summarySheet = createEmptyWorksheet(sheetName);
+    summarySheet = ExcelWorkbookService.populateMatrix(summarySheet, headers, matrixRows);
+    summarySheet.tabColor = '#0D9488';
+
+    return ExcelWorkbookService.recalculateAll({
+      ...wb,
+      dirty: true,
+      activeSheetId: summarySheet.id,
+      sheets: [...wb.sheets, summarySheet],
+    });
+  },
+};
+
+export const ExcelPerformanceService = {
+  async yieldChunk(): Promise<void> {
+    await new Promise<void>((resolve) => setTimeout(resolve, 0));
+  },
+
+  async runLargeDatasetExport(
+    headers: string[],
+    rows: Array<Array<string | number | boolean | null>>,
+    options: ExcelLargeExportOptions
+  ): Promise<ExcelExportArtifact[]> {
+    const start = performance.now();
+    const effectiveLimit = Math.min(Math.max(100, options.maxRowsPerSheet), EXCEL_HARD_MAX_ROWS_PER_SHEET - 1);
+    const maxSheetsPerWb = options.maxSheetsPerWorkbook ?? 5;
+    const totalRows = rows.length;
+    const chunksNeeded = Math.max(1, Math.ceil(totalRows / effectiveLimit));
+    const wasSplit = chunksNeeded > 1;
+    const artifacts: ExcelExportArtifact[] = [];
+
+    const wbCount = Math.ceil(chunksNeeded / maxSheetsPerWb);
+    for (let wbIdx = 0; wbIdx < wbCount; wbIdx++) {
+      if (options.abortSignal?.aborted) {
+        throw new Error('Large export cancelled by user.');
+      }
+      const startChunk = wbIdx * maxSheetsPerWb;
+      const endChunk = Math.min(chunksNeeded, startChunk + maxSheetsPerWb);
+      const wbName =
+        wbCount === 1
+          ? options.fileName
+          : options.fileName.replace(/\.xlsx$/i, `_Part${wbIdx + 1}.xlsx`);
+      let wb = ExcelWorkbookService.createWorkbook(wbName, []);
+      wb.sheets = [];
+
+      let wbRowCount = 0;
+      for (let ch = startChunk; ch < endChunk; ch++) {
+        if (options.abortSignal?.aborted) {
+          throw new Error('Large export cancelled by user.');
+        }
+        const sliceStart = ch * effectiveLimit;
+        const sliceEnd = Math.min(totalRows, sliceStart + effectiveLimit);
+        const slice = rows.slice(sliceStart, sliceEnd);
+        let sheet = createEmptyWorksheet(`Data_${ch + 1}`);
+        sheet = ExcelWorkbookService.populateMatrix(sheet, headers, slice);
+        wb.sheets.push(sheet);
+        wbRowCount += slice.length;
+        options.onProgress?.(
+          Math.round(((ch + 1) / chunksNeeded) * 80),
+          `Formatted worksheet ${ch + 1}/${chunksNeeded} (${slice.length.toLocaleString()} rows)`
+        );
+        await this.yieldChunk();
+      }
+      wb.activeSheetId = wb.sheets[0].id;
+      const blob = await ExcelOoxmlPackageService.buildXlsxBlob(wb);
+      artifacts.push({
+        fileName: wbName,
+        blob,
+        rowCount: wbRowCount,
+        sheetCount: wb.sheets.length,
+        wasSplit,
+        splitReason: wasSplit
+          ? `Split ${totalRows.toLocaleString()} rows across ${chunksNeeded} worksheet(s) using threshold ${effectiveLimit.toLocaleString()} rows/sheet (no records truncated).`
+          : undefined,
+        durationMs: Math.round(performance.now() - start),
+      });
+    }
+    options.onProgress?.(100, `Export complete (${totalRows.toLocaleString()} rows preserved).`);
+    return artifacts;
+  },
+};
+
+export const ExcelImportService = {
+  async parseFile(file: File, opts?: Partial<ExcelImportOptions>): Promise<ExcelImportResult> {
+    const start = performance.now();
+    const options: ExcelImportOptions = {
+      delimiter: ',',
+      detectHeaders: true,
+      headerRowIndex: 1,
+      dataStartRowIndex: 2,
+      detectDuplicates: true,
+      preservePrecision: true,
+      onProgress: opts?.onProgress,
+      abortSignal: opts?.abortSignal,
+      ...opts,
+    };
+
+    const lower = file.name.toLowerCase();
+    const format: ExcelFileFormat = lower.endsWith('.xlsx')
+      ? 'XLSX'
+      : lower.endsWith('.xls')
+      ? 'XLS'
+      : lower.endsWith('.txt')
+      ? 'TXT'
+      : 'CSV';
+
+    options.onProgress?.(10, `Reading ${file.name} (${(file.size / 1024).toFixed(1)} KB)...`);
+
+    const warnings: string[] = [];
+    let sheetNames: string[] = [];
+    let selectedSheetName = '';
+    const sheetMatrices = new Map<string, Array<Array<string | number | boolean | null>>>();
+    const sheetFormulas = new Map<string, Map<string, string>>();
+
+    if (format === 'CSV' || format === 'TXT') {
+      const text = await file.text();
+      if (!text.trim()) throw new Error(`File "${file.name}" is empty or corrupted (0 bytes of readable content).`);
+      const lines = text.split(/\r?\n/);
+      const delim = options.delimiter;
+      const matrix: Array<Array<string>> = [];
+      for (let i = 0; i < lines.length; i++) {
+        if (options.abortSignal?.aborted) throw new Error('Import cancelled.');
+        const line = lines[i];
+        if (!line.trim()) continue;
+        if (delim === ' ') {
+          matrix.push(line.trim().split(/\s+/));
+        } else if (delim === ',') {
+          // RFC 4180 CSV parser supporting quotes
+          const row: string[] = [];
+          let cur = '';
+          let inQ = false;
+          for (let j = 0; j < line.length; j++) {
+            const ch = line[j];
+            if (ch === '"' && inQ && line[j + 1] === '"') {
+              cur += '"';
+              j++;
+            } else if (ch === '"') {
+              inQ = !inQ;
+            } else if (ch === ',' && !inQ) {
+              row.push(cur);
+              cur = '';
+            } else {
+              cur += ch;
+            }
+          }
+          row.push(cur);
+          matrix.push(row);
+        } else {
+          matrix.push(line.split(delim));
+        }
+        if (i % 5000 === 0 && i > 0) {
+          options.onProgress?.(Math.min(55, 15 + Math.round((i / lines.length) * 40)), `Parsed ${i.toLocaleString()} lines...`);
+          await ExcelPerformanceService.yieldChunk();
+        }
+      }
+      sheetNames = ['Imported_Data'];
+      selectedSheetName = 'Imported_Data';
+      sheetMatrices.set(selectedSheetName, matrix);
+    } else {
+      const buffer = await file.arrayBuffer();
+      if (buffer.byteLength < 32) {
+        throw new Error(`Workbook "${file.name}" appears corrupted or truncated.`);
+      }
+      let wbJs: XLSX.WorkBook;
+      try {
+        wbJs = XLSX.read(buffer, { type: 'array', cellFormula: true, cellDates: false, raw: true });
+      } catch (err) {
+        throw new Error(`Corrupted or unreadable Excel file "${file.name}": ${err instanceof Error ? err.message : 'ZIP/BIFF failure'}`);
+      }
+      if (!wbJs.SheetNames.length) {
+        throw new Error(`Workbook "${file.name}" contains no worksheets.`);
+      }
+      sheetNames = wbJs.SheetNames;
+      selectedSheetName = options.sheetName && sheetNames.includes(options.sheetName) ? options.sheetName : sheetNames[0];
+
+      for (const sName of sheetNames) {
+        const ws = wbJs.Sheets[sName];
+        const matrix = XLSX.utils.sheet_to_json<(string | number | boolean | null)[]>(ws, {
+          header: 1,
+          defval: '',
+          blankrows: false,
+          raw: true,
+        });
+        sheetMatrices.set(sName, matrix);
+
+        const fMap = new Map<string, string>();
+        for (const [addr, cellObj] of Object.entries(ws)) {
+          if (addr.startsWith('!')) continue;
+          const typed = cellObj as XLSX.CellObject;
+          if (typed && typed.f) fMap.set(addr, `=${typed.f}`);
+        }
+        sheetFormulas.set(sName, fMap);
+      }
+    }
+
+    const wbModel = ExcelWorkbookService.createWorkbook(file.name, sheetNames);
+    wbModel.sourceFormat = format;
+    wbModel.originalPreserveNote = `Imported safely from "${file.name}" (${format}). Original file on disk is untouched.`;
+
+    let headers: string[] = [];
+    let totalRowsImported = 0;
+    let formulaCellsDetected = 0;
+    let blankCellsCount = 0;
+    const duplicateRowIndices: number[] = [];
+    const detectedColumnTypes: Record<string, 'number' | 'date' | 'boolean' | 'formula' | 'text'> = {};
+
+    for (let sIdx = 0; sIdx < sheetNames.length; sIdx++) {
+      const sName = sheetNames[sIdx];
+      const matrix = sheetMatrices.get(sName) || [];
+      const fMap = sheetFormulas.get(sName);
+      const targetSheet = wbModel.sheets[sIdx];
+      const headerIdx0 = Math.max(0, options.headerRowIndex - 1);
+      const startIdx0 = options.detectHeaders ? Math.max(headerIdx0 + 1, options.dataStartRowIndex - 1) : 0;
+
+      const rawHdr = matrix[headerIdx0] || [];
+      const maxCols = Math.max(rawHdr.length, matrix[startIdx0]?.length || 0);
+      const sheetHeaders: string[] = [];
+      const seenHdr = new Map<string, number>();
+
+      for (let c = 0; c < maxCols; c++) {
+        const base = options.detectHeaders
+          ? String(rawHdr[c] ?? '').trim() || `Column_${c + 1}`
+          : `Col_${colIndexToLetters(c)}`;
+        const cnt = seenHdr.get(base) || 0;
+        seenHdr.set(base, cnt + 1);
+        sheetHeaders.push(cnt === 0 ? base : `${base}_${cnt + 1}`);
+      }
+
+      sheetHeaders.forEach((h, c) => {
+        targetSheet.cells[cellKey(0, c)] = {
+          rawInput: h,
+          value: h,
+          formulaStatus: 'none',
+          style: { bold: true, fillColor: '#134B96', fontColor: '#FFFFFF' },
+        };
+      });
+
+      const seenRowSigs = new Set<string>();
+      const typeBuckets: Array<Set<'number' | 'date' | 'boolean' | 'formula' | 'text'>> = sheetHeaders.map(() => new Set());
+      let outRow = 1;
+
+      for (let r = startIdx0; r < matrix.length; r++) {
+        if (options.abortSignal?.aborted) throw new Error('Import cancelled.');
+        const line = matrix[r];
+        if (!line || !line.some((v) => String(v ?? '').trim() !== '')) continue;
+
+        if (sName === selectedSheetName && options.detectDuplicates) {
+          const sig = line.map((x) => String(x ?? '').trim()).join('|');
+          if (seenRowSigs.has(sig)) duplicateRowIndices.push(outRow + 1);
+          else seenRowSigs.add(sig);
+        }
+
+        for (let c = 0; c < maxCols; c++) {
+          const a1Orig = toA1Ref(r, c);
+          const fStr = fMap?.get(a1Orig);
+          const rawVal = line[c];
+          if (fStr) {
+            formulaCellsDetected++;
+            if (sName === selectedSheetName) typeBuckets[c]?.add('formula');
+            targetSheet.cells[cellKey(outRow, c)] = {
+              rawInput: fStr,
+              value: rawVal === '' ? null : rawVal ?? null,
+              formula: fStr,
+              formulaStatus: 'deferred',
+            };
+          } else if (rawVal === null || rawVal === undefined || String(rawVal).trim() === '') {
+            blankCellsCount++;
+          } else {
+            const parsed =
+              typeof rawVal === 'number' || typeof rawVal === 'boolean'
+                ? rawVal
+                : parseScalarValue(String(rawVal));
+            targetSheet.cells[cellKey(outRow, c)] = {
+              rawInput: String(rawVal),
+              value: parsed,
+              formulaStatus: 'none',
+            };
+            if (sName === selectedSheetName && typeBuckets[c]) {
+              if (typeof parsed === 'number') typeBuckets[c].add('number');
+              else if (typeof parsed === 'boolean') typeBuckets[c].add('boolean');
+              else if (/^\d{4}-\d{2}-\d{2}/.test(String(parsed))) typeBuckets[c].add('date');
+              else typeBuckets[c].add('text');
+            }
+          }
+        }
+        outRow++;
+        if (r % 2500 === 0) {
+          options.onProgress?.(
+            Math.min(95, 55 + Math.round((r / Math.max(1, matrix.length)) * 40)),
+            `Loading ${sName}: ${outRow.toLocaleString()} rows...`
+          );
+          await ExcelPerformanceService.yieldChunk();
+        }
+      }
+
+      targetSheet.rowCount = Math.max(30, outRow + 10);
+      targetSheet.colCount = Math.max(8, maxCols + 2);
+
+      if (sName === selectedSheetName) {
+        headers = sheetHeaders;
+        totalRowsImported = outRow - 1;
+        sheetHeaders.forEach((h, c) => {
+          const set = typeBuckets[c];
+          if (!set || set.size === 0) detectedColumnTypes[h] = 'text';
+          else if (set.has('formula')) detectedColumnTypes[h] = 'formula';
+          else if (set.size === 1) detectedColumnTypes[h] = Array.from(set)[0];
+          else if (set.has('text')) detectedColumnTypes[h] = 'text';
+          else detectedColumnTypes[h] = 'number';
+        });
+      }
+    }
+
+    if (formulaCellsDetected > 0) {
+      warnings.push(
+        `Detected ${formulaCellsDetected} formula cell(s); evaluating supported Excel formulas locally and marking any external/Excel-only functions as Excel-Deferred.`
+      );
+    }
+
+    const recalced = ExcelWorkbookService.recalculateAll(wbModel);
+    recalced.dirty = false;
+    recalced.importWarnings = warnings;
+    recalced.activeSheetId = recalced.sheets.find((s) => s.name === selectedSheetName)?.id || recalced.sheets[0].id;
+    options.onProgress?.(100, `Imported ${totalRowsImported.toLocaleString()} rows cleanly.`);
+
+    return {
+      workbook: recalced,
+      fileName: file.name,
+      format,
+      sheetNames,
+      selectedSheetName,
+      headers,
+      totalRowsImported,
+      duplicateRowIndices,
+      detectedColumnTypes,
+      formulaCellsDetected,
+      blankCellsCount,
+      durationMs: Math.round(performance.now() - start),
+      warnings,
+    };
+  },
+};
+
+export const ExcelExportService = {
+  async exportWorkbookBlob(wb: ExcelWorkbookModel): Promise<Blob> {
+    return ExcelOoxmlPackageService.buildXlsxBlob(wb);
+  },
+
+  async downloadWorkbook(wb: ExcelWorkbookModel): Promise<void> {
+    const blob = await ExcelOoxmlPackageService.buildXlsxBlob(wb);
+    const outName = wb.fileName.toLowerCase().endsWith('.xlsx') ? wb.fileName : `${wb.fileName}.xlsx`;
+    const url = URL.createObjectURL(blob);
+    const a = document.createElement('a');
+    a.href = url;
+    a.download = outName;
+    document.body.appendChild(a);
+    a.click();
+    document.body.removeChild(a);
+    setTimeout(() => URL.revokeObjectURL(url), 1000);
+  },
+
+  exportSheetToCsvBlob(sheet: ExcelWorksheetModel, delimiter: ',' | '\t' | ';' = ','): Blob {
+    const { headers, rows } = ExcelWorkbookService.extractSheetMatrix(sheet);
+    const esc = (v: string | number | boolean | null) => {
+      const s = v === null || v === undefined ? '' : String(v);
+      if (s.includes(delimiter) || s.includes('"') || s.includes('\n')) {
+        return `"${s.replace(/"/g, '""')}"`;
+      }
+      return s;
+    };
+    const lines = [headers.map(esc).join(delimiter), ...rows.map((r) => r.map(esc).join(delimiter))];
+    return new Blob([lines.join('\r\n')], { type: 'text/csv;charset=utf-8;' });
+  },
+};

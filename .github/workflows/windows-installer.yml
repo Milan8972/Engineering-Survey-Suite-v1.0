@@ -1,0 +1,76 @@
+name: Windows Installer (Optional)
+
+on:
+  workflow_dispatch:
+    inputs:
+      installer_format:
+        description: "Installer target format"
+        required: true
+        default: "portable-and-inno"
+        type: choice
+        options:
+          - portable-and-inno
+          - portable-zip-only
+
+permissions:
+  contents: read
+
+jobs:
+  build-installer:
+    name: Build Windows Installer Package
+    runs-on: windows-latest
+    shell: pwsh
+    timeout-minutes: 20
+
+    steps:
+      - name: Checkout repository
+        uses: actions/checkout@v4
+
+      - name: Setup Node.js 22 LTS
+        uses: actions/setup-node@v4
+        with:
+          node-version: "22"
+          cache: "npm"
+
+      - name: Install, verify, build & package base Windows x64 bundle
+        run: |
+          npm ci
+          npm run verify:repo
+          npm run lint
+          npm run build
+          npm test
+          npm run package:win64
+          npm run build:status
+
+      - name: Audit staged package for proprietary Autodesk binaries
+        run: |
+          $forbidden = Get-ChildItem -Path dist-release -Recurse -Include "acdbmgd.dll","acmgd.dll","AeccDbMgd.dll","accoremgd.dll","*.lic"
+          if ($forbidden.Count -gt 0) {
+            Write-Error "Forbidden proprietary Autodesk assemblies or license files found in staging directory."
+            exit 1
+          }
+
+      - name: Compile Inno Setup installer (if Inno Setup is available on runner)
+        if: inputs.installer_format == 'portable-and-inno'
+        run: |
+          $iscc = Get-Command iscc -ErrorAction SilentlyContinue
+          if (-not $iscc) {
+            $stdPath = "C:\Program Files (x86)\Inno Setup 6\ISCC.exe"
+            if (Test-Path $stdPath) { $iscc = $stdPath }
+          }
+          if ($iscc) {
+            & $iscc /DMyAppVersion="$((Get-Content version.json -Raw | ConvertFrom-Json).version)" installers/EngineeringSurveySuite.iss
+          } else {
+            Write-Warning "Inno Setup (ISCC.exe) not preinstalled on runner; portable ZIP & .iss script verified cleanly without fabricating an EXE installer."
+          }
+
+      - name: Upload installer artifacts
+        uses: actions/upload-artifact@v4
+        with:
+          name: engineering-survey-suite-installer-${{ github.run_number }}
+          path: |
+            dist-release/
+            installers/output/
+            installers/EngineeringSurveySuite.iss
+            installers/EngineeringSurveySuite.wxs
+          retention-days: 14

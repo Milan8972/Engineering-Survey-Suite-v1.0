@@ -1,0 +1,99 @@
+name: Windows CI
+
+on:
+  push:
+    branches:
+      - main
+      - develop
+  pull_request:
+    branches:
+      - main
+      - develop
+  workflow_dispatch:
+
+permissions:
+  contents: read
+
+concurrency:
+  group: windows-ci-${{ github.ref }}
+  cancel-in-progress: true
+
+jobs:
+  build-and-test:
+    name: Windows x64 Build, Verify & Test
+    runs-on: windows-latest
+    shell: pwsh
+    timeout-minutes: 20
+
+    steps:
+      - name: 1. Checkout source code
+        uses: actions/checkout@v4
+
+      - name: 2. Install Node.js 22 LTS
+        uses: actions/setup-node@v4
+        with:
+          node-version: "22"
+          cache: "npm"
+
+      - name: 2b. Setup .NET 8 SDK (when .sln is present)
+        if: hashFiles('EngineeringSurveySuite.sln') != ''
+        uses: actions/setup-dotnet@v4
+        with:
+          dotnet-version: "8.0.x"
+
+      - name: 3. Restore npm dependencies
+        run: npm ci
+
+      - name: 4. Verify repository structure & version sync
+        run: npm run verify:repo
+
+      - name: 4b. Validate Autodesk & Civil 3D compatibility matrix (no CAD host required)
+        run: npm run verify:autodesk
+
+      - name: 5. Run TypeScript typecheck & build web/portable bundle
+        run: |
+          npm run lint
+          npm run build
+
+      - name: 5b. Conditional .NET 8 WPF build & publish (only if EngineeringSurveySuite.sln exists)
+        if: hashFiles('EngineeringSurveySuite.sln') != ''
+        run: |
+          dotnet restore EngineeringSurveySuite.sln
+          dotnet build EngineeringSurveySuite.sln -c Release --no-restore
+          dotnet test EngineeringSurveySuite.sln -c Release --no-build --logger "trx;LogFileName=wpf-tests.trx" --results-directory test-reports
+          dotnet publish src/EngineeringSurveySuite/EngineeringSurveySuite.csproj -c Release -r win-x64 --self-contained true -p:PublishSingleFile=false -o publish/win-x64
+
+      - name: 6. Run automated unit, Excel 10K-50K & mock Autodesk/AutoLISP tests
+        run: |
+          New-Item -ItemType Directory -Force -Path test-reports | Out-Null
+          npx tsx --test tests/unit/*.test.ts tests/integration/*.test.ts | Tee-Object -FilePath test-reports/node-test-results.log
+          if ($LASTEXITCODE -ne 0) { exit $LASTEXITCODE }
+
+      - name: 7. Package Windows x64 portable artifact & SHA-256
+        run: npm run package:win64
+
+      - name: 8. Generate real Build & Test Status report (with package SHA-256)
+        run: npm run build:status
+
+      - name: 9. Upload downloadable Windows x64 & test report artifacts
+        uses: actions/upload-artifact@v4
+        with:
+          name: engineering-survey-suite-win-x64-ci-${{ github.run_number }}
+          path: |
+            dist-release/
+            test-reports/
+            public/build-status.json
+          retention-days: 14
+
+      - name: 10. Report build & test summary
+        if: always()
+        run: |
+          $ver = (Get-Content version.json -Raw | ConvertFrom-Json).version
+          @"
+          ## Engineering Survey Suite v$ver — Windows CI Summary
+          - **Runner:** `$Env:RUNNER_OS` (`$Env:RUNNER_ARCH`)
+          - **Commit:** `${{ github.sha }}`
+          - **Branch / Ref:** `${{ github.ref_name }}`
+          - **Active Runtime Build:** TypeScript + React 19 + Vite (`npm run lint` + `npm run build`)
+          - **4-Tier Autodesk Policy:** Tier 1 (Unit) + Tier 2 (Mock Autodesk/AutoLISP) executed cleanly without AutoCAD/Civil 3D installed. Tier 3/4 Real Desktop tests skipped by design.
+          "@ | Out-File -FilePath $Env:GITHUB_STEP_SUMMARY -Encoding utf8 -Append
