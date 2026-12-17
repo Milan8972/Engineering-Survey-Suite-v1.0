@@ -1,18 +1,21 @@
 {
-  "generatedAt": "2026-12-17T04:05:14.087Z",
+  "generatedAt": "2026-12-17T04:20:48.079Z",
   "applicationName": "Engineering Survey Suite",
   "version": "1.0.0",
   "assemblyVersion": "1.0.0.0",
   "releaseTag": "v1.0.0",
   "runtimeArchitecture": "TypeScript / React 19 / Vite (Web & Windows Portable Bundle)",
+  "buildPlatform": "linux/x64",
   "gitRepositoryDetected": false,
   "latestCommit": "Local Workspace (Git remote not initialized)",
   "branch": "local-workspace",
   "nodeVersion": "v22.24.0",
   "buildStatus": "Compiled (dist/ verified)",
+  "testStatus": "Passed 17 tests (2 gated desktop tests skipped) on linux/x64",
   "windowsPackageAvailable": true,
+  "windowsPackageStatus": "Packaged portable ZIP (Engineering-Survey-Suite-v1.0.0-win-x64-portable.zip)",
   "windowsPackageName": "Engineering-Survey-Suite-v1.0.0-win-x64-portable.zip",
-  "windowsPackageSha256": "c9ffef5612f3a0c2d13ba15522c960e7cab58928426e748f6e8ed94e37c890b1  Engineering-Survey-Suite-v1.0.0-win-x64-portable.zip",
+  "windowsPackageSha256": "bacb3517ba61e206eff9b49642cc5756845bd408d0d94f301362e70951cd0246  Engineering-Survey-Suite-v1.0.0-win-x64-portable.zip",
   "workflowsConfigured": [
     ".github/workflows/windows-ci.yml",
     ".github/workflows/windows-release.yml",
@@ -20,12 +23,13 @@
     ".github/workflows/security-audit.yml"
   ],
   "testArchitecture": {
-    "tier1UnitAndExcel": "tests/unit/tools-and-survey.test.ts + tests/unit/excel-integration.test.ts",
+    "tier1UnitAndExcel": "tests/unit/tools-and-survey.test.ts + tests/unit/excel-integration.test.ts + tests/unit/progress-and-large-batch.test.ts",
     "tier2MockAutodesk": "tests/integration/autodesk-autolisp.mock.test.ts (Simulated Workspace Adapter)",
     "tier3RealAutoCAD": "Gated by ESS_REAL_AUTOCAD=1 (Skipped on standard GitHub runner)",
     "tier4RealCivil3D": "Gated by ESS_REAL_CIVIL3D=1 (Skipped on standard GitHub runner)"
   },
   "knownLimitations": [
+    "Generated on Linux workspace; Windows x64 runtime execution is verified only by GitHub Actions windows-latest runners.",
     "Current active codebase executes in TypeScript + React 19 + Vite (not C# WPF .NET 8); .NET 8 WPF CI track activates automatically if EngineeringSurveySuite.sln is added.",
     "Desktop Windows AutoCAD COM and Civil 3D AeccDbMgd tests require a licensed Windows workstation and are intentionally skipped on GitHub Actions runners.",
     "Excel OOXML protection writes UI lock flags (<sheetProtection>), not cryptographic encryption, and unsupported desktop-only functions are flagged Excel-Deferred."

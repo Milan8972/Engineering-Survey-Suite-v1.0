@@ -46,8 +46,8 @@ jobs:
         with:
           dotnet-version: "8.0.x"
 
-      - name: 3. Restore npm dependencies
-        run: npm ci
+      - name: 3. Restore npm dependencies (with optional Windows x64 binaries)
+        run: npm ci --include=optional
 
       - name: 4. Verify repository structure & version sync
         run: npm run verify:repo
@@ -57,9 +57,11 @@ jobs:
 
       - name: 5. Run TypeScript typecheck & build web/portable bundle
         run: |
-          $PSNativeCommandUseErrorActionPreference = $true
-          npm run lint
-          npm run build
+          New-Item -ItemType Directory -Force -Path test-reports | Out-Null
+          npx tsc --noEmit *>&1 | Tee-Object -FilePath test-reports/tsc-lint.log
+          if ($LASTEXITCODE -ne 0) { exit $LASTEXITCODE }
+          npm run build *>&1 | Tee-Object -FilePath test-reports/vite-build.log
+          if ($LASTEXITCODE -ne 0) { exit $LASTEXITCODE }
 
       - name: 5b. Conditional .NET 8 WPF build & publish (only if EngineeringSurveySuite.sln exists)
         if: hashFiles('EngineeringSurveySuite.sln') != ''
@@ -73,7 +75,7 @@ jobs:
       - name: 6. Run automated unit, Excel 10K-50K & mock Autodesk/AutoLISP tests
         run: |
           New-Item -ItemType Directory -Force -Path test-reports | Out-Null
-          npx tsx --test tests/unit/*.test.ts tests/integration/*.test.ts | Tee-Object -FilePath test-reports/node-test-results.log
+          npx tsx --test tests/unit/*.test.ts tests/integration/*.test.ts *>&1 | Tee-Object -FilePath test-reports/node-test-results.log
           if ($LASTEXITCODE -ne 0) { exit $LASTEXITCODE }
 
       - name: 7. Package Windows x64 portable artifact & SHA-256
@@ -82,7 +84,8 @@ jobs:
       - name: 8. Generate real Build & Test Status report (with package SHA-256)
         run: npm run build:status
 
-      - name: 9. Upload downloadable Windows x64 & test report artifacts
+      - name: 9. Upload downloadable Windows x64 & diagnostic/test logs
+        if: always()
         uses: actions/upload-artifact@v4
         with:
           name: engineering-survey-suite-win-x64-ci-${{ github.run_number }}
@@ -101,7 +104,7 @@ jobs:
             "- **Runner:** ``$Env:RUNNER_OS`` (``$Env:RUNNER_ARCH``)",
             "- **Commit:** ``${{ github.sha }}``",
             "- **Branch / Ref:** ``${{ github.ref_name }}``",
-            "- **Active Runtime Build:** TypeScript + React 19 + Vite (``npm run lint`` + ``npm run build``)",
+            "- **Active Runtime Build:** TypeScript + React 19 + Vite (``npx tsc --noEmit`` + ``npm run build``)",
             "- **4-Tier Autodesk Policy:** Tier 1 (Unit) + Tier 2 (Mock Autodesk/AutoLISP) executed cleanly without AutoCAD/Civil 3D installed. Tier 3/4 Real Desktop tests skipped by design."
           )
           $lines | Out-File -FilePath $Env:GITHUB_STEP_SUMMARY -Encoding utf8 -Append

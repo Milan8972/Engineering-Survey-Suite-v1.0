@@ -8,6 +8,8 @@ on:
     paths:
       - "installers/**"
       - ".github/workflows/windows-installer.yml"
+      - "package.json"
+      - "package-lock.json"
       - "version.json"
   pull_request:
     branches:
@@ -16,6 +18,8 @@ on:
     paths:
       - "installers/**"
       - ".github/workflows/windows-installer.yml"
+      - "package.json"
+      - "package-lock.json"
       - "version.json"
   workflow_dispatch:
     inputs:
@@ -55,13 +59,14 @@ jobs:
 
       - name: 3. Install, verify, build & package base Windows x64 bundle
         run: |
+          New-Item -ItemType Directory -Force -Path test-reports | Out-Null
           $PSNativeCommandUseErrorActionPreference = $true
-          npm ci
+          npm ci --include=optional
           npm run verify:repo
           npm run verify:autodesk
-          npm run lint
-          npm run build
-          npm test
+          npx tsc --noEmit *>&1 | Tee-Object -FilePath test-reports/installer-tsc-lint.log
+          npm run build *>&1 | Tee-Object -FilePath test-reports/installer-vite-build.log
+          npx tsx --test tests/unit/*.test.ts tests/integration/*.test.ts *>&1 | Tee-Object -FilePath test-reports/installer-test-results.log
           npm run package:win64
           npm run build:status
 
@@ -113,7 +118,8 @@ jobs:
             Write-Warning "Inno Setup (ISCC.exe) not preinstalled on runner; portable ZIP & .iss script verified cleanly without fabricating an EXE installer."
           }
 
-      - name: 6. Upload installer artifacts
+      - name: 6. Upload installer artifacts & diagnostic logs
+        if: always()
         uses: actions/upload-artifact@v4
         with:
           name: engineering-survey-suite-installer-${{ github.run_number }}
@@ -122,4 +128,5 @@ jobs:
             installers/output/
             installers/EngineeringSurveySuite.iss
             installers/EngineeringSurveySuite.wxs
+            test-reports/
           retention-days: 14

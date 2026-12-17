@@ -61,34 +61,46 @@ jobs:
         with:
           dotnet-version: "8.0.x"
 
-      - name: 4. Restore dependencies
-        run: npm ci
+      - name: 4. Restore dependencies (with optional Windows x64 binaries)
+        run: npm ci --include=optional
 
       - name: 5. Verify structure, Autodesk compatibility, security & TypeScript types
         run: |
+          New-Item -ItemType Directory -Force -Path test-reports | Out-Null
           $PSNativeCommandUseErrorActionPreference = $true
           npm run verify:repo
           npm run verify:autodesk
           node scripts/security-scan.mjs
-          npm run lint
+          npx tsc --noEmit *>&1 | Tee-Object -FilePath test-reports/release-tsc-lint.log
 
       - name: 6. Run ALL automated unit, Excel & mock integration tests (Blocks release on any failure)
         run: |
           New-Item -ItemType Directory -Force -Path test-reports | Out-Null
-          npx tsx --test tests/unit/*.test.ts tests/integration/*.test.ts | Tee-Object -FilePath test-reports/release-test-results.log
+          npx tsx --test tests/unit/*.test.ts tests/integration/*.test.ts *>&1 | Tee-Object -FilePath test-reports/release-test-results.log
           if ($LASTEXITCODE -ne 0) {
             Write-Error "Automated tests failed. Aborting GitHub Release creation."
             exit 1
           }
 
       - name: 7. Build Release bundle
-        run: npm run build
+        run: |
+          New-Item -ItemType Directory -Force -Path test-reports | Out-Null
+          npm run build *>&1 | Tee-Object -FilePath test-reports/release-vite-build.log
+          if ($LASTEXITCODE -ne 0) { exit $LASTEXITCODE }
 
       - name: 8. Package Windows x64 ZIP + SHA-256 checksum & Generate verified Build Status
         run: |
           $PSNativeCommandUseErrorActionPreference = $true
           npm run package:win64
           npm run build:status
+
+      - name: 8b. Upload failure diagnostic logs if release verification failed
+        if: failure()
+        uses: actions/upload-artifact@v4
+        with:
+          name: release-failure-logs-${{ github.run_number }}
+          path: test-reports/
+          retention-days: 7
 
       - name: 9. Publish GitHub Release with ZIP, SHA256SUMS.txt & Release Notes
         uses: softprops/action-gh-release@v2
