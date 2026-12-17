@@ -1,9 +1,9 @@
-name: Windows Release
+name: Release (Windows & Android)
 
 on:
   push:
     tags:
-      - "v*.*.*"
+      - "v*"
   workflow_dispatch:
     inputs:
       release_tag:
@@ -14,16 +14,19 @@ on:
 permissions:
   contents: write
 
-defaults:
-  run:
-    shell: pwsh
-    working-directory: .
-
 jobs:
-  verify-build-and-release:
-    name: Build, Test & Publish GitHub Release
+  build-windows:
+    name: Build Windows EXE, Installer & Portable ZIP
     runs-on: windows-latest
-    timeout-minutes: 25
+    timeout-minutes: 30
+    defaults:
+      run:
+        shell: pwsh
+        working-directory: .
+
+    outputs:
+      tag: ${{ steps.meta.outputs.tag }}
+      version: ${{ steps.meta.outputs.version }}
 
     steps:
       - name: 1. Checkout source code
@@ -48,20 +51,19 @@ jobs:
           "tag=$rawTag" | Out-File -FilePath $Env:GITHUB_OUTPUT -Append
           "version=$tagVer" | Out-File -FilePath $Env:GITHUB_OUTPUT -Append
 
-      - name: 3. Setup Node.js 22 LTS
+      - name: 3. Setup Node.js 22 LTS & .NET 8 SDK
         uses: actions/setup-node@v4
         with:
           node-version: "22"
           cache: "npm"
           cache-dependency-path: "package-lock.json"
 
-      - name: 3b. Setup .NET 8 SDK (if WPF .sln present)
-        if: hashFiles('EngineeringSurveySuite.sln') != ''
+      - name: 3b. Setup .NET 8 SDK
         uses: actions/setup-dotnet@v4
         with:
           dotnet-version: "8.0.x"
 
-      - name: 4. Restore dependencies (with optional Windows x64 binaries)
+      - name: 4. Restore npm dependencies (with optional Windows x64 binaries)
         run: npm ci --include=optional
 
       - name: 5. Verify structure, Autodesk compatibility, security & TypeScript types
@@ -73,7 +75,7 @@ jobs:
           node scripts/security-scan.mjs
           npx tsc --noEmit *>&1 | Tee-Object -FilePath test-reports/release-tsc-lint.log
 
-      - name: 6. Run ALL automated unit, Excel & mock integration tests (Blocks release on any failure)
+      - name: 6. Run automated unit, Excel & mock integration tests
         run: |
           New-Item -ItemType Directory -Force -Path test-reports | Out-Null
           npx tsx --test tests/unit/*.test.ts tests/integration/*.test.ts *>&1 | Tee-Object -FilePath test-reports/release-test-results.log
@@ -82,50 +84,236 @@ jobs:
             exit 1
           }
 
-      - name: 7. Build Release bundle
+      - name: 7. Build Vite production bundle & prepare desktop asset ZIP
         run: |
           New-Item -ItemType Directory -Force -Path test-reports | Out-Null
+          $PSNativeCommandUseErrorActionPreference = $true
           npm run build *>&1 | Tee-Object -FilePath test-reports/release-vite-build.log
-          if ($LASTEXITCODE -ne 0) { exit $LASTEXITCODE }
+          npm run desktop:bundle
 
-      - name: 8. Package Windows x64 ZIP + SHA-256 checksum & Generate verified Build Status
+      - name: 8. Compile & smoke-test EngineeringSurveySuite.exe
         run: |
           $PSNativeCommandUseErrorActionPreference = $true
+          $ver = "${{ steps.meta.outputs.version }}"
+          dotnet restore desktop/EngineeringSurveySuite.csproj
+          dotnet publish desktop/EngineeringSurveySuite.csproj `
+            -c Release `
+            -r win-x64 `
+            --self-contained true `
+            -p:PublishSingleFile=true `
+            -p:IncludeNativeLibrariesForSelfExtract=true `
+            -p:Version=$ver `
+            -p:AssemblyVersion="$ver.0" `
+            -p:FileVersion="$ver.0" `
+            -o publish/win-x64
+          Copy-Item -Path dist -Destination publish/win-x64/dist -Recurse -Force
+          Copy-Item -Path docs -Destination publish/win-x64/docs -Recurse -Force
+          $exe = "publish/win-x64/EngineeringSurveySuite.exe"
+          if (-not (Test-Path $exe)) { throw "Missing $exe" }
+          & $exe --version
+          if ($LASTEXITCODE -ne 0) { exit $LASTEXITCODE }
+          & $exe --smoke-test
+          if ($LASTEXITCODE -ne 0) { exit $LASTEXITCODE }
+
+      - name: 9. Package Portable ZIP & compile EngineeringSurveySuite-Setup.exe
+        run: |
+          $PSNativeCommandUseErrorActionPreference = $true
+          $ver = "${{ steps.meta.outputs.version }}"
           npm run package:win64
+          New-Item -ItemType Directory -Force -Path installers/output | Out-Null
+          $isccCmd = Get-Command iscc -ErrorAction SilentlyContinue
+          $isccPath = if ($isccCmd) { $isccCmd.Source } else { $null }
+          if (-not $isccPath) {
+            foreach ($candidate in @(
+              "C:\Program Files (x86)\Inno Setup 6\ISCC.exe",
+              "C:\Program Files\Inno Setup 6\ISCC.exe"
+            )) {
+              if (Test-Path $candidate) {
+                $isccPath = $candidate
+                break
+              }
+            }
+          }
+          if (-not $isccPath) {
+            Write-Error "Inno Setup compiler (ISCC.exe) not found on runner."
+            exit 1
+          }
+          & $isccPath "/DMyAppVersion=$ver" "installers/EngineeringSurveySuite.iss"
+          if ($LASTEXITCODE -ne 0) { exit $LASTEXITCODE }
+          if (-not (Test-Path "installers/output/EngineeringSurveySuite-Setup.exe")) {
+            Write-Error "Expected installer EXE not generated."
+            exit 1
+          }
+          node scripts/package-windows-x64.mjs --checksums-only
           npm run build:status
 
-      - name: 8b. Upload failure diagnostic logs if release verification failed
+      - name: 10. Upload staged Windows release assets
+        uses: actions/upload-artifact@v4
+        with:
+          name: release-windows-stage
+          path: |
+            dist-release/
+            test-reports/release-test-results.log
+          retention-days: 7
+
+      - name: 10b. Upload failure diagnostic logs if Windows build failed
         if: failure()
         uses: actions/upload-artifact@v4
         with:
-          name: release-failure-logs-${{ github.run_number }}
+          name: release-windows-failure-logs-${{ github.run_number }}
           path: test-reports/
           retention-days: 7
 
-      - name: 9. Publish GitHub Release with ZIP, SHA256SUMS.txt & Release Notes
+  build-android:
+    name: Build Android APK & AAB
+    runs-on: ubuntu-latest
+    timeout-minutes: 25
+
+    steps:
+      - name: 1. Checkout source code
+        uses: actions/checkout@v4
+
+      - name: 2. Setup Node.js 22 LTS
+        uses: actions/setup-node@v4
+        with:
+          node-version: "22"
+          cache: "npm"
+          cache-dependency-path: "package-lock.json"
+
+      - name: 3. Restore dependencies & build Android web asset bundle
+        run: |
+          npm ci --include=optional
+          npm run build
+          npm run android:bundle
+
+      - name: 4. Setup JDK 17, Android SDK & Gradle 8.10.2
+        uses: actions/setup-java@v4
+        with:
+          distribution: "temurin"
+          java-version: "17"
+
+      - name: 5. Setup Android SDK
+        uses: android-actions/setup-android@v3
+
+      - name: 6. Install Android 35 platform & build-tools
+        run: sdkmanager "platform-tools" "platforms;android-35" "build-tools;35.0.0"
+
+      - name: 7. Setup Gradle 8.10.2
+        uses: gradle/actions/setup-gradle@v4
+        with:
+          gradle-version: "8.10.2"
+
+      - name: 8. Build Debug APK, AAB & conditional Signed Release APK
+        working-directory: android
+        env:
+          ANDROID_KEYSTORE_BASE64: ${{ secrets.ANDROID_KEYSTORE_BASE64 }}
+          ANDROID_KEYSTORE_PASSWORD: ${{ secrets.ANDROID_KEYSTORE_PASSWORD }}
+          ANDROID_KEY_ALIAS: ${{ secrets.ANDROID_KEY_ALIAS }}
+          ANDROID_KEY_PASSWORD: ${{ secrets.ANDROID_KEY_PASSWORD }}
+        run: |
+          gradle assembleDebug --no-daemon --stacktrace
+          mkdir -p ../dist-android
+          cp app/build/outputs/apk/debug/app-debug.apk ../dist-android/EngineeringSurveySuite.apk
+
+          if [ -n "$ANDROID_KEYSTORE_BASE64" ] && [ -n "$ANDROID_KEYSTORE_PASSWORD" ] && [ -n "$ANDROID_KEY_ALIAS" ] && [ -n "$ANDROID_KEY_PASSWORD" ]; then
+            printf '%s' "$ANDROID_KEYSTORE_BASE64" | base64 --decode > "${RUNNER_TEMP}/release-keystore.jks"
+            export ANDROID_KEYSTORE_PATH="${RUNNER_TEMP}/release-keystore.jks"
+            gradle assembleRelease bundleRelease --no-daemon --stacktrace
+            cp app/build/outputs/apk/release/app-release.apk ../dist-android/EngineeringSurveySuite-release.apk
+            cp app/build/outputs/bundle/release/app-release.aab ../dist-android/EngineeringSurveySuite.aab
+          else
+            echo "::notice::Android signing secrets not configured. Building unsigned AAB and debug APK."
+            gradle bundleRelease --no-daemon --stacktrace
+            cp app/build/outputs/bundle/release/app-release.aab ../dist-android/EngineeringSurveySuite.aab
+          fi
+
+      - name: 9. Clean temporary Android keystore
+        if: always()
+        run: rm -f "${RUNNER_TEMP}/release-keystore.jks"
+
+      - name: 10. Validate APKs & generate Android checksums
+        run: |
+          BT_DIR="${ANDROID_HOME}/build-tools/35.0.0"
+          "${BT_DIR}/aapt2" dump badging dist-android/EngineeringSurveySuite.apk | head -n 10
+          "${BT_DIR}/apksigner" verify --verbose dist-android/EngineeringSurveySuite.apk
+          if [ -f "dist-android/EngineeringSurveySuite-release.apk" ]; then
+            "${BT_DIR}/apksigner" verify --verbose dist-android/EngineeringSurveySuite-release.apk
+          fi
+          (cd dist-android && sha256sum EngineeringSurveySuite* > ANDROID_SHA256SUMS.txt)
+
+      - name: 11. Upload staged Android release assets
+        uses: actions/upload-artifact@v4
+        with:
+          name: release-android-stage
+          path: dist-android/
+          retention-days: 7
+
+  publish-release:
+    name: Publish Multi-Platform GitHub Release
+    runs-on: ubuntu-latest
+    needs: [build-windows, build-android]
+    if: success()
+    timeout-minutes: 15
+
+    steps:
+      - name: 1. Download staged Windows & Android artifacts
+        uses: actions/download-artifact@v4
+        with:
+          path: release-stage
+
+      - name: 2. Consolidate release assets & combined SHA-256 manifest
+        run: |
+          mkdir -p release-files
+          cp release-stage/release-windows-stage/dist-release/* release-files/ 2>/dev/null || cp release-stage/release-windows-stage/EngineeringSurveySuite* release-files/ 2>/dev/null || true
+          for f in Build-Information.txt SHA256SUMS.txt BUILD_REPORT.md RELEASE_NOTES.md; do
+            if [ -f "release-stage/release-windows-stage/$f" ]; then
+              cp "release-stage/release-windows-stage/$f" release-files/
+            fi
+          done
+          if [ -f "release-stage/release-windows-stage/release-test-results.log" ]; then
+            cp release-stage/release-windows-stage/release-test-results.log release-files/
+          elif [ -f "release-stage/release-windows-stage/test-reports/release-test-results.log" ]; then
+            cp release-stage/release-windows-stage/test-reports/release-test-results.log release-files/
+          fi
+          cp release-stage/release-android-stage/EngineeringSurveySuite* release-files/
+          (cd release-files && sha256sum EngineeringSurveySuite* Build-Information.txt BUILD_REPORT.md > SHA256SUMS.txt)
+          ls -lh release-files/
+
+      - name: 3. Publish GitHub Release
         uses: softprops/action-gh-release@v2
         with:
-          tag_name: ${{ steps.meta.outputs.tag }}
-          name: Engineering Survey Suite ${{ steps.meta.outputs.tag }}
-          body_path: dist-release/RELEASE_NOTES.md
+          tag_name: ${{ needs.build-windows.outputs.tag }}
+          name: Engineering Survey Suite ${{ needs.build-windows.outputs.tag }}
+          body_path: release-files/RELEASE_NOTES.md
           draft: false
           prerelease: false
           files: |
-            dist-release/*.zip
-            dist-release/SHA256SUMS.txt
-            dist-release/BUILD_REPORT.md
-            test-reports/release-test-results.log
+            release-files/EngineeringSurveySuite-Setup.exe
+            release-files/EngineeringSurveySuite-Portable.zip
+            release-files/EngineeringSurveySuite.exe
+            release-files/*.apk
+            release-files/*.aab
+            release-files/Build-Information.txt
+            release-files/SHA256SUMS.txt
+            release-files/BUILD_REPORT.md
+            release-files/release-test-results.log
 
-      - name: 10. Display release download metadata
+      - name: 4. Write multi-platform release summary
         run: |
-          $zip = (Get-ChildItem dist-release/*.zip | Select-Object -First 1).Name
-          $sha = (Get-Content dist-release/SHA256SUMS.txt -Raw).Trim()
-          $lines = @(
-            "## Release Published: Engineering Survey Suite ${{ steps.meta.outputs.tag }}",
-            "- **Archive:** ``$zip``",
-            "- **Checksum (``SHA256SUMS.txt``):**",
-            '```',
-            $sha,
-            '```'
-          )
-          $lines | Out-File -FilePath $Env:GITHUB_STEP_SUMMARY -Encoding utf8 -Append
+          {
+            echo "## Release Published: Engineering Survey Suite ${{ needs.build-windows.outputs.tag }}"
+            echo "- **Windows Setup Installer:** \`EngineeringSurveySuite-Setup.exe\`"
+            echo "- **Windows Portable ZIP:** \`EngineeringSurveySuite-Portable.zip\`"
+            echo "- **Windows Standalone EXE:** \`EngineeringSurveySuite.exe\`"
+            echo "- **Android Debug APK:** \`EngineeringSurveySuite.apk\`"
+            if [ -f "release-files/EngineeringSurveySuite-release.apk" ]; then
+              echo "- **Android Signed Release APK:** \`EngineeringSurveySuite-release.apk\`"
+            else
+              echo "- **Android Signed Release APK:** Not included (signing secrets not configured)"
+            fi
+            echo "- **Android App Bundle:** \`EngineeringSurveySuite.aab\`"
+            echo "### Combined SHA-256 Checksums"
+            echo '```'
+            cat release-files/SHA256SUMS.txt
+            echo '```'
+          } >> "$GITHUB_STEP_SUMMARY"

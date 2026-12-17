@@ -1,0 +1,15 @@
+<?xml version="1.0" encoding="utf-8"?>
+<resources>
+    <color name="ess_navy_bg">#061833</color>
+    <color name="ess_navy_surface">#0F294A</color>
+    <color name="ess_accent_blue">#1D4ED8</color>
+
+    <style name="Theme.EngineeringSurveySuite" parent="Theme.AppCompat.DayNight.NoActionBar">
+        <item name="colorPrimary">@color/ess_navy_bg</item>
+        <item name="colorPrimaryDark">@color/ess_navy_bg</item>
+        <item name="colorAccent">@color/ess_accent_blue</item>
+        <item name="android:windowBackground">@color/ess_navy_bg</item>
+        <item name="android:statusBarColor">@color/ess_navy_bg</item>
+        <item name="android:navigationBarColor">@color/ess_navy_bg</item>
+    </style>
+</resources>

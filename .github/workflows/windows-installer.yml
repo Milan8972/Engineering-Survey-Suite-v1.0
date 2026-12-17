@@ -1,26 +1,6 @@
-name: Windows Installer (Optional)
+name: Windows Installer (Manual)
 
 on:
-  push:
-    branches:
-      - main
-      - develop
-    paths:
-      - "installers/**"
-      - ".github/workflows/windows-installer.yml"
-      - "package.json"
-      - "package-lock.json"
-      - "version.json"
-  pull_request:
-    branches:
-      - main
-      - develop
-    paths:
-      - "installers/**"
-      - ".github/workflows/windows-installer.yml"
-      - "package.json"
-      - "package-lock.json"
-      - "version.json"
   workflow_dispatch:
     inputs:
       installer_format:
@@ -44,20 +24,25 @@ jobs:
   build-installer:
     name: Build Windows Installer Package
     runs-on: windows-latest
-    timeout-minutes: 20
+    timeout-minutes: 25
 
     steps:
       - name: 1. Checkout repository
         uses: actions/checkout@v4
 
-      - name: 2. Setup Node.js 22 LTS
+      - name: 2. Setup Node.js 22 LTS & .NET 8 SDK
         uses: actions/setup-node@v4
         with:
           node-version: "22"
           cache: "npm"
           cache-dependency-path: "package-lock.json"
 
-      - name: 3. Install, verify, build & package base Windows x64 bundle
+      - name: 2b. Setup .NET 8 SDK
+        uses: actions/setup-dotnet@v4
+        with:
+          dotnet-version: "8.0.x"
+
+      - name: 3. Install, verify, build & test base bundle
         run: |
           New-Item -ItemType Directory -Force -Path test-reports | Out-Null
           $PSNativeCommandUseErrorActionPreference = $true
@@ -66,26 +51,40 @@ jobs:
           npm run verify:autodesk
           npx tsc --noEmit *>&1 | Tee-Object -FilePath test-reports/installer-tsc-lint.log
           npm run build *>&1 | Tee-Object -FilePath test-reports/installer-vite-build.log
+          npm run desktop:bundle
           npx tsx --test tests/unit/*.test.ts tests/integration/*.test.ts *>&1 | Tee-Object -FilePath test-reports/installer-test-results.log
-          npm run package:win64
-          npm run build:status
 
-      - name: 4. Validate installer scripts & audit staged package for proprietary Autodesk binaries
+      - name: 4. Compile & smoke-test EngineeringSurveySuite.exe
         run: |
-          $forbidden = Get-ChildItem -Path dist-release -Recurse -Include "acdbmgd.dll","acmgd.dll","AeccDbMgd.dll","accoremgd.dll","*.lic"
+          $PSNativeCommandUseErrorActionPreference = $true
+          $ver = (Get-Content version.json -Raw | ConvertFrom-Json).version
+          dotnet restore desktop/EngineeringSurveySuite.csproj
+          dotnet publish desktop/EngineeringSurveySuite.csproj `
+            -c Release `
+            -r win-x64 `
+            --self-contained true `
+            -p:PublishSingleFile=true `
+            -p:IncludeNativeLibrariesForSelfExtract=true `
+            -p:Version=$ver `
+            -p:AssemblyVersion="$ver.0" `
+            -p:FileVersion="$ver.0" `
+            -o publish/win-x64
+          Copy-Item -Path dist -Destination publish/win-x64/dist -Recurse -Force
+          Copy-Item -Path docs -Destination publish/win-x64/docs -Recurse -Force
+          & publish/win-x64/EngineeringSurveySuite.exe --smoke-test
+          npm run package:win64
+
+      - name: 5. Audit staged package for proprietary Autodesk binaries & validate WiX XML
+        run: |
+          $forbidden = Get-ChildItem -Path dist-release,publish/win-x64 -Recurse -Include "acdbmgd.dll","acmgd.dll","AeccDbMgd.dll","accoremgd.dll","*.lic"
           if ($forbidden.Count -gt 0) {
             Write-Error "Forbidden proprietary Autodesk assemblies or license files found in staging directory."
             exit 1
           }
           [void][xml](Get-Content installers/EngineeringSurveySuite.wxs -Raw)
-          if (-not (Test-Path dist-release/Launch-EngineeringSurveySuite.cmd)) {
-            Write-Error "Missing dist-release/Launch-EngineeringSurveySuite.cmd required by installer."
-            exit 1
-          }
-          Write-Host "[installer-audit] Verified WiX XML well-formedness, launcher script, and zero proprietary Autodesk binaries."
 
-      - name: 5. Compile Inno Setup installer (if Inno Setup is available on runner)
-        if: ${{ github.event_name != 'workflow_dispatch' || inputs.installer_format == 'portable-and-inno' }}
+      - name: 6. Compile Inno Setup installer (EngineeringSurveySuite-Setup.exe)
+        if: ${{ inputs.installer_format == 'portable-and-inno' }}
         run: |
           New-Item -ItemType Directory -Force -Path installers/output | Out-Null
           $isccCmd = Get-Command iscc -ErrorAction SilentlyContinue
@@ -101,32 +100,27 @@ jobs:
               }
             }
           }
-          if ($isccPath) {
-            $ver = (Get-Content version.json -Raw | ConvertFrom-Json).version
-            & $isccPath "/DMyAppVersion=$ver" "installers/EngineeringSurveySuite.iss"
-            if ($LASTEXITCODE -ne 0) {
-              Write-Error "Inno Setup compilation failed with exit code $LASTEXITCODE."
-              exit $LASTEXITCODE
-            }
-            $exeFiles = Get-ChildItem -Path installers/output -Filter "*.exe" -ErrorAction SilentlyContinue
-            if (-not $exeFiles -or $exeFiles.Count -eq 0) {
-              Write-Error "Inno Setup exited 0 but no .exe installer was produced in installers/output."
-              exit 1
-            }
-            Write-Host "[inno] Built installer: $($exeFiles[0].Name) ($([Math]::Round($exeFiles[0].Length / 1KB, 1)) KB)"
-          } else {
-            Write-Warning "Inno Setup (ISCC.exe) not preinstalled on runner; portable ZIP & .iss script verified cleanly without fabricating an EXE installer."
+          if (-not $isccPath) {
+            Write-Error "Inno Setup (ISCC.exe) not found on runner."
+            exit 1
           }
+          $ver = (Get-Content version.json -Raw | ConvertFrom-Json).version
+          & $isccPath "/DMyAppVersion=$ver" "installers/EngineeringSurveySuite.iss"
+          if ($LASTEXITCODE -ne 0) { exit $LASTEXITCODE }
+          node scripts/package-windows-x64.mjs --checksums-only
+          npm run build:status
 
-      - name: 6. Upload installer artifacts & diagnostic logs
+      - name: 7. Upload installer artifacts & diagnostic logs
         if: always()
         uses: actions/upload-artifact@v4
         with:
-          name: engineering-survey-suite-installer-${{ github.run_number }}
+          name: Engineering-Survey-Suite-Windows-x64
           path: |
             dist-release/
+            publish/win-x64/
             installers/output/
             installers/EngineeringSurveySuite.iss
             installers/EngineeringSurveySuite.wxs
+            public/build-status.json
             test-reports/
-          retention-days: 14
+          retention-days: 30

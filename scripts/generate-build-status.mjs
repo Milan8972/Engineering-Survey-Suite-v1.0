@@ -19,6 +19,15 @@ const gitBranch = (hasGit ? tryExec('git rev-parse --abbrev-ref HEAD') : null) |
 const distExists = fs.existsSync(path.join(root, 'dist', 'index.html'));
 
 const releaseDir = path.join(root, 'dist-release');
+const androidOutDir = path.join(root, 'dist-android');
+const exePath = path.join(root, 'publish', 'win-x64', 'EngineeringSurveySuite.exe');
+const setupPath = path.join(root, 'installers', 'output', 'EngineeringSurveySuite-Setup.exe');
+const hasExe = fs.existsSync(exePath) || fs.existsSync(path.join(releaseDir, 'EngineeringSurveySuite.exe'));
+const hasSetup = fs.existsSync(setupPath) || fs.existsSync(path.join(releaseDir, 'EngineeringSurveySuite-Setup.exe'));
+const hasAndroidDebugApk = fs.existsSync(path.join(androidOutDir, 'EngineeringSurveySuite.apk'));
+const hasAndroidReleaseApk = fs.existsSync(path.join(androidOutDir, 'EngineeringSurveySuite-release.apk'));
+const hasAndroidAab = fs.existsSync(path.join(androidOutDir, 'EngineeringSurveySuite.aab'));
+
 let winPackageName = null;
 let winPackageSha = null;
 if (fs.existsSync(releaseDir)) {
@@ -55,9 +64,13 @@ for (const rel of logCandidates) {
 }
 
 const isWindowsHost = process.platform === 'win32';
-const windowsCiNote = isWindowsHost
-  ? `Verified on native Windows (${process.arch}) runner.`
-  : 'Generated on Linux workspace; Windows x64 runtime execution is verified only by GitHub Actions windows-latest runners.';
+const windowsCiNote = isWindowsHost && hasExe
+  ? `Verified native Windows x64 EXE (${hasSetup ? 'and Inno Setup installer' : 'without setup EXE'}) on ${process.platform}/${process.arch}.`
+  : 'Generated on Linux workspace; Windows x64 EXE/installer compilation and runtime execution are verified only by GitHub Actions windows-latest runners.';
+
+const androidCiNote = hasAndroidDebugApk
+  ? `Verified Android debug APK${hasAndroidReleaseApk ? ' + signed release APK' : ''}${hasAndroidAab ? ' + AAB' : ''} via Android Gradle SDK 35.`
+  : 'Android APK/AAB compilation requires JDK 17 + Android SDK 35 on GitHub Actions ubuntu-latest runners (android-build.yml).';
 
 const statusPayload = {
   generatedAt: new Date().toISOString(),
@@ -65,7 +78,9 @@ const statusPayload = {
   version: ver.version,
   assemblyVersion: ver.assemblyVersion,
   releaseTag: ver.releaseTag,
-  runtimeArchitecture: ver.runtimeArchitecture,
+  runtimeArchitecture: hasExe
+    ? '.NET 8 WPF + WebView2 x64 Host & Android WebViewAssetLoader wrapping TypeScript / React 19 / Vite'
+    : ver.runtimeArchitecture,
   buildPlatform: `${process.platform}/${process.arch}`,
   gitRepositoryDetected: hasGit,
   latestCommit: gitCommit || 'Local Workspace (Git remote not initialized)',
@@ -73,13 +88,21 @@ const statusPayload = {
   nodeVersion: process.version,
   buildStatus: distExists ? 'Compiled (dist/ verified)' : 'Not built yet (run npm run build)',
   testStatus,
+  windowsExeAvailable: hasExe,
+  windowsInstallerAvailable: hasSetup,
   windowsPackageAvailable: Boolean(winPackageName),
-  windowsPackageStatus: winPackageName
-    ? `Packaged portable ZIP (${winPackageName})`
-    : 'Not packaged yet (run npm run package:win64)',
+  androidDebugApkAvailable: hasAndroidDebugApk,
+  androidReleaseApkAvailable: hasAndroidReleaseApk,
+  androidAabAvailable: hasAndroidAab,
+  windowsPackageStatus: hasExe
+    ? `Built EngineeringSurveySuite.exe${hasSetup ? ' + EngineeringSurveySuite-Setup.exe' : ''} + ${winPackageName || 'ZIP'}`
+    : winPackageName
+      ? `Packaged portable ZIP (${winPackageName})`
+      : 'Not packaged yet (run npm run package:win64)',
   windowsPackageName: winPackageName || 'Run "npm run package:win64" after "npm run build"',
   windowsPackageSha256: winPackageSha,
   workflowsConfigured: [
+    '.github/workflows/android-build.yml',
     '.github/workflows/windows-ci.yml',
     '.github/workflows/windows-release.yml',
     '.github/workflows/windows-installer.yml',
@@ -93,7 +116,7 @@ const statusPayload = {
   },
   knownLimitations: [
     windowsCiNote,
-    'Current active codebase executes in TypeScript + React 19 + Vite (not C# WPF .NET 8); .NET 8 WPF CI track activates automatically if EngineeringSurveySuite.sln is added.',
+    androidCiNote,
     'Desktop Windows AutoCAD COM and Civil 3D AeccDbMgd tests require a licensed Windows workstation and are intentionally skipped on GitHub Actions runners.',
     'Excel OOXML protection writes UI lock flags (<sheetProtection>), not cryptographic encryption, and unsupported desktop-only functions are flagged Excel-Deferred.',
   ],

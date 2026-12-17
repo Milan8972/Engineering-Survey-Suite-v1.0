@@ -2,9 +2,10 @@ import fs from 'node:fs';
 import path from 'node:path';
 
 const root = process.cwd();
-const skipDirs = new Set(['node_modules', '.git', 'dist', 'dist-release', 'test-reports', 'installers']);
+const skipDirs = new Set(['node_modules', '.git', 'dist', 'dist-release', 'dist-android', 'test-reports', 'installers', '.gradle', 'publish', 'bin', 'obj']);
+const skipRelPrefixes = ['android/build', 'android/app/build', 'android/app/src/main/assets/www'];
 const forbiddenAutodesk = new Set(['acdbmgd.dll', 'acmgd.dll', 'aeccdbmgd.dll', 'accoremgd.dll']);
-const textExtRe = /\.(ts|tsx|js|mjs|cjs|json|yml|yaml|md|txt|env|iss|wxs|xml|html|css)$/i;
+const textExtRe = /\.(ts|tsx|js|mjs|cjs|cs|csproj|kt|kts|gradle|pro|properties|json|yml|yaml|md|txt|env|iss|wxs|xml|html|css)$/i;
 
 const secretRules = [
   { name: 'PEM Private Key', re: /-----BEGIN (RSA |EC |DSA |OPENSSH |PGP )?PRIVATE KEY-----/ },
@@ -26,6 +27,8 @@ function walk(dir) {
     if (skipDirs.has(entry.name)) continue;
     const full = path.join(dir, entry.name);
     const rel = path.relative(root, full);
+    const relUnix = rel.replace(/\\/g, '/');
+    if (skipRelPrefixes.some((p) => relUnix === p || relUnix.startsWith(`${p}/`))) continue;
 
     if (entry.isDirectory()) {
       walk(full);
@@ -35,6 +38,9 @@ function walk(dir) {
     const lower = entry.name.toLowerCase();
     if (lower.startsWith('.env') && lower !== '.env.example') {
       findings.push({ file: rel, line: 0, rule: 'Tracked Secret Environment File (.env*)' });
+    }
+    if (lower.endsWith('.jks') || lower.endsWith('.keystore')) {
+      findings.push({ file: rel, line: 0, rule: 'Committed Android Signing Keystore (.jks/.keystore)' });
     }
     if (forbiddenAutodesk.has(lower) || lower.endsWith('.lic')) {
       findings.push({ file: rel, line: 0, rule: 'Proprietary Autodesk Binary or License File' });

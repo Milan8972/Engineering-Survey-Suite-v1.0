@@ -15,4 +15,11 @@ obj/
 *.log
 .env*
 !.env.example
-
+desktop/dist-bundle.zip
+dist-android/
+android/.gradle/
+android/build/
+android/app/build/
+android/app/src/main/assets/www/
+*.jks
+*.keystore

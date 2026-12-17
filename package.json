@@ -7,7 +7,7 @@
     "dev": "vite --port=3000 --host=0.0.0.0",
     "build": "vite build",
     "preview": "vite preview",
-    "clean": "rm -rf dist server.js test-reports dist-release installers/output",
+    "clean": "rm -rf dist server.js test-reports dist-release dist-android installers/output android/app/src/main/assets/www",
     "lint": "tsc --noEmit",
     "test": "tsx --test tests/unit/*.test.ts tests/integration/*.test.ts",
     "test:unit": "tsx --test tests/unit/*.test.ts",
@@ -15,7 +15,9 @@
     "verify:repo": "node scripts/verify-repo-structure.mjs",
     "verify:autodesk": "node scripts/autodesk-compatibility-check.mjs",
     "build:status": "node scripts/generate-build-status.mjs",
-    "package:win64": "node scripts/package-windows-x64.mjs"
+    "package:win64": "node scripts/package-windows-x64.mjs",
+    "desktop:bundle": "node scripts/prepare-desktop-bundle.mjs",
+    "android:bundle": "node scripts/prepare-android-bundle.mjs"
   },
   "dependencies": {
     "@google/genai": "^2.4.0",
