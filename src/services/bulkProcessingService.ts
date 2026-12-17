@@ -10,15 +10,6 @@ import {
 } from '../data/toolsCatalog';
 import { CadColorName, CadEntity, CadVertex, ToolId } from '../types/survey';
 import {
-  AdjustmentMethod,
-  AutoLevelConfig,
-  buildAutoLevelExcelBlob,
-  computeAutoLevelFieldBook,
-  DistanceInputMode,
-  importAutoLevelFieldBookFile,
-  ToleranceStandard,
-} from './autoLevelService';
-import {
   generateChainageScr,
   generateDimensionScr,
   generateDxfFromEntities,
@@ -186,15 +177,6 @@ export interface BulkToolSettings {
   t10Precision: number;
   t10IncludeElevation: boolean;
   t10SeparateSheetPerLayer: boolean;
-
-  // Tool 11: Auto Level Fly Levelling
-  t11DefaultStartRl: number;
-  t11DefaultClosingRl: number;
-  t11DistanceMode: DistanceInputMode;
-  t11ToleranceStandard: ToleranceStandard;
-  t11CustomToleranceCoeff: number;
-  t11AdjustmentMethod: AdjustmentMethod;
-  t11Precision: number;
 }
 
 export function createDefaultBulkSettings(defaultPrecision = 3, defaultUtmZone = 45, defaultHemisphere: 'N' | 'S' = 'N'): BulkToolSettings {
@@ -273,14 +255,6 @@ export function createDefaultBulkSettings(defaultPrecision = 3, defaultUtmZone =
     t10Precision: defaultPrecision,
     t10IncludeElevation: true,
     t10SeparateSheetPerLayer: true,
-
-    t11DefaultStartRl: 100.0,
-    t11DefaultClosingRl: 99.316,
-    t11DistanceMode: 'INCREMENTAL',
-    t11ToleranceStandard: '12_SQRT_K',
-    t11CustomToleranceCoeff: 12,
-    t11AdjustmentMethod: 'PROPORTIONAL_DISTANCE',
-    t11Precision: defaultPrecision,
   };
 }
 
@@ -294,24 +268,19 @@ export function getToolInputSpec(toolId: ToolId, t05Mode?: BulkToolSettings['t05
     case 'tool-02':
     case 'tool-03':
     case 'tool-04':
-      return { accept: '.xlsx,.xls,.csv,.txt', label: 'Excel (.xlsx, .xls) or CSV (.csv)', isCadDrawingTool: false };
+      return { accept: '.txt', label: 'Instrument Text (.txt) or Active Data Sheet', isCadDrawingTool: false };
     case 'tool-05':
       if (t05Mode === 'kml-to-kmz') return { accept: '.kml', label: 'Google Earth KML (.kml)', isCadDrawingTool: false };
       if (t05Mode === 'kmz-to-kml') return { accept: '.kmz', label: 'Compressed KMZ (.kmz)', isCadDrawingTool: false };
       if (t05Mode === 'kml-to-excel') return { accept: '.kml,.kmz', label: 'KML or KMZ (.kml, .kmz)', isCadDrawingTool: false };
-      return { accept: '.xlsx,.xls,.csv,.kml,.kmz', label: 'Excel/CSV or KML/KMZ', isCadDrawingTool: false };
+      return { accept: '.txt,.kml,.kmz', label: 'Instrument TXT (.txt), KML/KMZ, or Data Sheet', isCadDrawingTool: false };
     case 'tool-06':
-      return { accept: '.xlsx,.xls,.csv,.dxf', label: 'Alignment Excel/CSV or ASCII DXF (.dxf)', isCadDrawingTool: false };
+      return { accept: '.dxf,.txt', label: 'ASCII DXF (.dxf), Instrument TXT (.txt), or Data Sheet', isCadDrawingTool: false };
     case 'tool-07':
     case 'tool-08':
     case 'tool-09':
     case 'tool-10':
       return { accept: '.dxf,.dwg', label: 'AutoCAD ASCII DXF (.dxf) [DWG requires DXF export]', isCadDrawingTool: true };
-    case 'tool-11':
-      return { accept: '.xlsx,.xls,.csv,.txt', label: 'Auto Level Field Book (.xlsx, .xls, .csv)', isCadDrawingTool: false };
-    case 'tool-12':
-    case 'tool-13':
-      return { accept: '.xlsx,.xls,.csv', label: 'Open Tool 12 / Tool 13 directly', isCadDrawingTool: false };
   }
 }
 
@@ -1628,90 +1597,6 @@ export async function processSingleBulkJob(
         layerSummaryRows: combinedSummaryRows,
       };
     }
-
-    // =========================================================================
-    // TOOL 11 – Auto Level Fly Levelling Calculation & Adjustment
-    // =========================================================================
-    case 'tool-11': {
-      const imported = await importAutoLevelFieldBookFile(job.file);
-      onProgress(45);
-      await yieldUi();
-
-      const levelCfg: AutoLevelConfig = {
-        startingBmRl: imported.startingBmRl ?? cfg.t11DefaultStartRl,
-        knownClosingBmRl: imported.knownClosingBmRl ?? cfg.t11DefaultClosingRl,
-        distanceMode: cfg.t11DistanceMode,
-        toleranceStandard: cfg.t11ToleranceStandard,
-        customToleranceCoeff: cfg.t11CustomToleranceCoeff,
-        customToleranceFixedMm: 10,
-        adjustmentMethod: cfg.t11AdjustmentMethod,
-        userDistributionMode: 'WEIGHTS',
-        precision: cfg.t11Precision,
-      };
-
-      const analysis = computeAutoLevelFieldBook(imported.rows, levelCfg);
-      if (!analysis.isValidSequence) {
-        throw new Error(analysis.globalErrors[0] || `Invalid Auto Level sequence in "${job.fileName}".`);
-      }
-
-      onProgress(80);
-      await yieldUi();
-
-      const blob = buildAutoLevelExcelBlob(imported.rows, levelCfg, analysis);
-      const outName = allocateUniqueFileName(`${baseName}_AutoLevel_FieldBook`, '.xlsx', usedOutputNames);
-
-      onProgress(100);
-      return {
-        outputs: [
-          makeArtifact(
-            job.jobId,
-            job.toolId,
-            job.fileName,
-            folder,
-            outName,
-            'XLSX',
-            blob,
-            `7-sheet Auto Level book: ${imported.rows.length} stns, ${analysis.setupCount} setups, Error ${analysis.signedClosingErrorMm?.toFixed(2) ?? '0'} mm (${analysis.closurePassed ? 'PASS' : 'FAIL'})`
-          ),
-        ],
-        recordCount: imported.rows.length,
-        warning: analysis.closurePassed === false ? `Closure exceeds ${analysis.toleranceLabel}` : undefined,
-        combinedHeaders: [
-          'File Name',
-          'Stations',
-          'Setups',
-          'Distance (m)',
-          'Start BM RL',
-          'Known Close RL',
-          'Calc Close RL',
-          'Closing Error (mm)',
-          'Permissible (mm)',
-          'Arithmetic Checks',
-          'Closure Status',
-          'Adjusted Close RL',
-        ],
-        combinedRows: [
-          [
-            job.fileName,
-            imported.rows.length,
-            analysis.setupCount,
-            Number(analysis.totalDistanceM.toFixed(2)),
-            Number(analysis.startingBmRl.toFixed(cfg.t11Precision)),
-            Number(analysis.knownClosingBmRl.toFixed(cfg.t11Precision)),
-            analysis.calculatedClosingRl !== null ? Number(analysis.calculatedClosingRl.toFixed(cfg.t11Precision)) : '',
-            analysis.signedClosingErrorMm !== null ? Number(analysis.signedClosingErrorMm.toFixed(2)) : '',
-            analysis.permissibleErrorMm !== null ? Number(analysis.permissibleErrorMm.toFixed(2)) : '',
-            analysis.allArithmeticPassed ? '3/3 PASS' : 'FAIL',
-            analysis.closurePassed === null ? 'N/A' : analysis.closurePassed ? 'PASS' : 'FAIL',
-            analysis.adjustedClosingRl !== null ? Number(analysis.adjustedClosingRl.toFixed(cfg.t11Precision)) : '',
-          ],
-        ],
-      };
-    }
-
-    case 'tool-12':
-    case 'tool-13':
-      throw new Error('Tool 12 (Project Manager) and Tool 13 (Survey Data Validator) operate interactively without Global Bulk Processing.');
   }
 }
 
@@ -1771,16 +1656,6 @@ export function buildCombinedBatchArtifact(
       ]);
       const name = allocateUniqueFileName('Combined_LayerWise_Summary_Report', '.xlsx', usedOutputNames);
       return makeArtifact('BATCH', toolId, `${completedJobs.length} drawings`, folder, name, 'XLSX', blob, `Combined layer summary across ${completedJobs.length} drawings (${totalCoords} coords)`);
-    }
-  }
-
-  if (toolId === 'tool-11' && cfg.exportCombinedWorkbook) {
-    const headers = completedJobs.find((j) => j.combinedHeaders)?.combinedHeaders;
-    const rows = completedJobs.flatMap((j) => j.combinedRows || []);
-    if (headers && rows.length > 0) {
-      const blob = buildMultiSheetExcelBlob([{ name: 'Combined_Levelling_Closure', headers, rows }]);
-      const name = allocateUniqueFileName('Combined_AutoLevel_Closure_Report', '.xlsx', usedOutputNames);
-      return makeArtifact('BATCH', toolId, `${completedJobs.length} level books`, folder, name, 'XLSX', blob, `Combined fly levelling closure across ${completedJobs.length} field books`);
     }
   }
 
@@ -2012,20 +1887,6 @@ export async function createSampleBatchFilesForTool(
         ),
       ].join('\r\n');
       files.push(new File([csv], `GIS_Route_Section0${s}.csv`, { type: 'text/csv' }));
-    }
-  } else if (toolId === 'tool-11') {
-    for (let s = 1; s <= 3; s++) {
-      const startRl = 100 + (s - 1) * 10;
-      const closeKnown = startRl - 0.684;
-      const csv = [
-        'Station,BS,IS,FS,RL,Distance,Remarks',
-        `BM${s}A,1.250,,,${startRl.toFixed(3)},0,Starting BM`,
-        `CP1,1.450,,1.850,,250,Change Point 1`,
-        `P1,,1.625,,,150,Intermediate`,
-        `CP2,1.325,,1.725,,200,Change Point 2`,
-        `BM${s}B,,,1.492,${closeKnown.toFixed(3)},250,Closing BM`,
-      ].join('\r\n');
-      files.push(new File([csv], `Fly_Level_Run_0${s}.csv`, { type: 'text/csv' }));
     }
   } else {
     // CAD DXF Tools 07, 08, 09, 10

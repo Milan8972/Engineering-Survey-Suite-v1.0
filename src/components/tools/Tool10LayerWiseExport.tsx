@@ -1,5 +1,7 @@
 import React, { useMemo, useState } from 'react';
 import {
+  ChevronDown,
+  ChevronRight,
   FileSpreadsheet,
   FileText,
   Layers,
@@ -52,6 +54,7 @@ export const Tool10LayerWiseExport: React.FC = () => {
   const [separateSheetPerLayer, setSeparateSheetPerLayer] = useState<boolean>(true);
   const [outputFileName, setOutputFileName] = useState<string>('LayerWise_Coordinates.xlsx');
   const [previewLayerFilter, setPreviewLayerFilter] = useState<string>('ALL');
+  const [showAdvanced, setShowAdvanced] = useState<boolean>(false);
 
   const activeEntities = useMemo(() => {
     return drawing.entities.filter((e) => {
@@ -251,7 +254,7 @@ export const Tool10LayerWiseExport: React.FC = () => {
         onOpenInExcel={handleOpenInExcelStudio}
         onApplyProjectContext={(proj) => {
           setPrecision(proj.coordinatePrecision);
-          notify('info', 'Project Precision Applied', `Layer export precision set to ${proj.coordinatePrecision} decimals from ${proj.projectId}.`);
+          notify('info', 'Project Precision Applied', `Layer export precision set to ${proj.coordinatePrecision} decimals from "${proj.projectName}".`);
         }}
       />
 
@@ -350,58 +353,71 @@ export const Tool10LayerWiseExport: React.FC = () => {
 
             <div className="ess-panel">
               <div className="ess-panel-header px-3 py-1.5 text-xs font-bold">2. Export Settings</div>
-              <div className="p-3 space-y-2 text-xs">
-                <div className="grid grid-cols-2 gap-1.5">
-                  <label className="flex items-center gap-1.5 cursor-pointer">
-                    <input
-                      type="checkbox"
-                      checked={separateSheetPerLayer}
-                      onChange={(e) => setSeparateSheetPerLayer(e.target.checked)}
-                    />
-                    <span className="font-semibold text-blue-900">Separate Sheet Per Layer</span>
-                  </label>
-                  <label className="flex items-center gap-1.5 cursor-pointer">
-                    <input type="checkbox" checked={includeLayerName} onChange={(e) => setIncludeLayerName(e.target.checked)} />
-                    Include Layer Name
-                  </label>
-                  <label className="flex items-center gap-1.5 cursor-pointer">
-                    <input type="checkbox" checked={includeEntityType} onChange={(e) => setIncludeEntityType(e.target.checked)} />
-                    Include Entity Type
-                  </label>
-                  <label className="flex items-center gap-1.5 cursor-pointer">
-                    <input type="checkbox" checked={includeElevation} onChange={(e) => setIncludeElevation(e.target.checked)} />
-                    Include Elevation (Z)
-                  </label>
-                  <label className="flex items-center gap-1.5 cursor-pointer">
-                    <input type="checkbox" checked={includeHandle} onChange={(e) => setIncludeHandle(e.target.checked)} />
-                    Include Entity Handle
-                  </label>
+              <div className="p-3 space-y-2.5 text-xs">
+                <div>
+                  <label className="block text-[11px] font-semibold text-slate-700 mb-0.5">Output Excel File</label>
+                  <input
+                    type="text"
+                    value={outputFileName}
+                    onChange={(e) => setOutputFileName(e.target.value)}
+                    className="ess-input w-full font-mono text-xs"
+                  />
                 </div>
 
-                <div className="grid grid-cols-3 gap-2 pt-1">
-                  <div>
-                    <label className="block text-[11px] font-semibold text-slate-700">Precision</label>
-                    <select
-                      value={precision}
-                      onChange={(e) => setPrecision(parseInt(e.target.value, 10))}
-                      className="ess-input w-full font-mono text-xs"
-                    >
-                      {[1, 2, 3, 4, 5, 6].map((d) => (
-                        <option key={d} value={d}>
-                          {d} dec
-                        </option>
-                      ))}
-                    </select>
-                  </div>
-                  <div className="col-span-2">
-                    <label className="block text-[11px] font-semibold text-slate-700">Output Excel File</label>
-                    <input
-                      type="text"
-                      value={outputFileName}
-                      onChange={(e) => setOutputFileName(e.target.value)}
-                      className="ess-input w-full font-mono text-xs"
-                    />
-                  </div>
+                <div className="pt-1 border-t border-slate-200">
+                  <button
+                    type="button"
+                    onClick={() => setShowAdvanced((v) => !v)}
+                    className="flex items-center gap-1 text-[11px] font-semibold text-blue-800 hover:underline"
+                  >
+                    {showAdvanced ? <ChevronDown className="w-3.5 h-3.5" /> : <ChevronRight className="w-3.5 h-3.5" />}
+                    Advanced Export Options
+                  </button>
+
+                  {showAdvanced && (
+                    <div className="mt-2 space-y-2">
+                      <div className="grid grid-cols-2 gap-1.5">
+                        <label className="flex items-center gap-1.5 cursor-pointer">
+                          <input
+                            type="checkbox"
+                            checked={separateSheetPerLayer}
+                            onChange={(e) => setSeparateSheetPerLayer(e.target.checked)}
+                          />
+                          <span className="font-semibold text-blue-900">Separate Sheet Per Layer</span>
+                        </label>
+                        <label className="flex items-center gap-1.5 cursor-pointer">
+                          <input type="checkbox" checked={includeLayerName} onChange={(e) => setIncludeLayerName(e.target.checked)} />
+                          Include Layer Name
+                        </label>
+                        <label className="flex items-center gap-1.5 cursor-pointer">
+                          <input type="checkbox" checked={includeEntityType} onChange={(e) => setIncludeEntityType(e.target.checked)} />
+                          Include Entity Type
+                        </label>
+                        <label className="flex items-center gap-1.5 cursor-pointer">
+                          <input type="checkbox" checked={includeElevation} onChange={(e) => setIncludeElevation(e.target.checked)} />
+                          Include Elevation (Z)
+                        </label>
+                        <label className="flex items-center gap-1.5 cursor-pointer">
+                          <input type="checkbox" checked={includeHandle} onChange={(e) => setIncludeHandle(e.target.checked)} />
+                          Include Entity Handle
+                        </label>
+                      </div>
+                      <div className="flex items-center justify-between">
+                        <label className="text-[11px] font-semibold text-slate-700">Precision</label>
+                        <select
+                          value={precision}
+                          onChange={(e) => setPrecision(parseInt(e.target.value, 10))}
+                          className="ess-input w-24 font-mono text-xs"
+                        >
+                          {[1, 2, 3, 4, 5, 6].map((d) => (
+                            <option key={d} value={d}>
+                              {d} dec
+                            </option>
+                          ))}
+                        </select>
+                      </div>
+                    </div>
+                  )}
                 </div>
               </div>
             </div>

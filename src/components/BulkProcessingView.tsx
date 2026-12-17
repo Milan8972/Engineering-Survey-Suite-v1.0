@@ -5,6 +5,8 @@ import {
   Archive,
   ArrowLeft,
   CheckCircle2,
+  ChevronDown,
+  ChevronRight,
   Clock,
   Database,
   Download,
@@ -26,7 +28,7 @@ import {
   XCircle,
 } from 'lucide-react';
 import { useSuite } from '../context/SuiteContext';
-import { BANNER_HIGHWAY_IMG, TOOLS_CATALOG } from '../data/toolsCatalog';
+import { TOOLS_CATALOG } from '../data/toolsCatalog';
 import {
   buildCombinedBatchArtifact,
   BulkJob,
@@ -39,8 +41,8 @@ import {
   getToolInputSpec,
   processSingleBulkJob,
 } from '../services/bulkProcessingService';
-import { AdjustmentMethod, DistanceInputMode, ToleranceStandard } from '../services/autoLevelService';
 import { CustomPatternType } from '../services/coordinateMath';
+import { ExcelWorkbookService, formatMatrixAsTsv, SurveySheetBridge } from '../services/excel';
 import { triggerFileDownload } from '../services/excelService';
 import { CAD_COLOR_MAP, CadColorName, ToolId } from '../types/survey';
 
@@ -77,13 +79,13 @@ export const BulkProcessingView: React.FC = () => {
   const [bulkCfg, setBulkCfg] = useState<BulkToolSettings>(() =>
     createDefaultBulkSettings(settings.defaultPrecision, settings.defaultUtmZone, settings.defaultHemisphere)
   );
-  const [includeCorruptSample, setIncludeCorruptSample] = useState<boolean>(false);
 
   const [jobs, setJobs] = useState<BulkJob[]>([]);
   const [selectedJobIds, setSelectedJobIds] = useState<string[]>([]);
   const [combinedOutputs, setCombinedOutputs] = useState<BulkOutputArtifact[]>([]);
   const [isDragActive, setIsDragActive] = useState<boolean>(false);
   const [outputModalOpen, setOutputModalOpen] = useState<boolean>(false);
+  const [showAdvancedExec, setShowAdvancedExec] = useState<boolean>(false);
 
   // Batch runner execution state & refs for cooperative Pause / Resume / Cancel
   const [runnerState, setRunnerState] = useState<'idle' | 'running' | 'paused' | 'cancelled' | 'finished'>('idle');
@@ -210,8 +212,22 @@ export const BulkProcessingView: React.FC = () => {
   };
 
   const handleLoadSampleBatch = async () => {
-    const sampleFiles = await createSampleBatchFilesForTool(selectedTool, includeCorruptSample);
+    const sampleFiles = await createSampleBatchFilesForTool(selectedTool, false);
     enqueueFiles(sampleFiles);
+  };
+
+  const handleQueueActiveDataSheet = () => {
+    const sheet = SurveySheetBridge.getActiveSheet();
+    const matrix = ExcelWorkbookService.extractSheetMatrix(sheet, 50000);
+    if (matrix.rows.length === 0) {
+      notify('warning', 'Data Sheet Empty', 'Enter or paste survey rows into the Excel Data Sheet before queueing.');
+      return;
+    }
+    const allRows = [matrix.headers, ...matrix.rows.map((r) => r.map((v) => (v === null || v === undefined ? '' : String(v))))];
+    const tsv = formatMatrixAsTsv(allRows);
+    const safeName = `${sheet.name.replace(/[^A-Za-z0-9_-]/g, '_') || 'Survey_Data_Sheet'}.txt`;
+    const file = new File([tsv], safeName, { type: 'text/plain' });
+    enqueueFiles([file]);
   };
 
   const handleDrop = (e: React.DragEvent<HTMLDivElement>) => {
@@ -749,7 +765,7 @@ export const BulkProcessingView: React.FC = () => {
                 onChange={(e) => setBulkCfg({ ...bulkCfg, t05Mode: e.target.value as BulkToolSettings['t05Mode'] })}
                 className="ess-input w-full text-xs"
               >
-                <option value="coords-to-kml">Excel/CSV Coordinates → KML/KMZ</option>
+                <option value="coords-to-kml">Coordinate Data Sheet / TXT → KML/KMZ</option>
                 <option value="kml-to-kmz">Batch Convert KML → KMZ</option>
                 <option value="kmz-to-kml">Batch Extract KMZ → KML</option>
                 <option value="kml-to-excel">Batch Extract KML/KMZ → Excel</option>
@@ -1019,100 +1035,36 @@ export const BulkProcessingView: React.FC = () => {
             </label>
           </div>
         );
-
-      case 'tool-11':
-        return (
-          <div className="space-y-2 text-xs">
-            <div className="grid grid-cols-2 gap-2">
-              <div>
-                <label className="block text-[11px] font-semibold text-slate-700">Distance Mode</label>
-                <select
-                  value={bulkCfg.t11DistanceMode}
-                  onChange={(e) => setBulkCfg({ ...bulkCfg, t11DistanceMode: e.target.value as DistanceInputMode })}
-                  className="ess-input w-full text-xs"
-                >
-                  <option value="INCREMENTAL">Incremental</option>
-                  <option value="CUMULATIVE">Cumulative</option>
-                </select>
-              </div>
-              <div>
-                <label className="block text-[11px] font-semibold text-slate-700">Tolerance</label>
-                <select
-                  value={bulkCfg.t11ToleranceStandard}
-                  onChange={(e) => setBulkCfg({ ...bulkCfg, t11ToleranceStandard: e.target.value as ToleranceStandard })}
-                  className="ess-input w-full text-xs"
-                >
-                  <option value="12_SQRT_K">±12√K mm</option>
-                  <option value="20_SQRT_K">±20√K mm</option>
-                  <option value="CUSTOM_SQRT_K">Custom ±C√K</option>
-                </select>
-              </div>
-            </div>
-            <div>
-              <label className="block text-[11px] font-semibold text-slate-700">Adjustment Method</label>
-              <select
-                value={bulkCfg.t11AdjustmentMethod}
-                onChange={(e) => setBulkCfg({ ...bulkCfg, t11AdjustmentMethod: e.target.value as AdjustmentMethod })}
-                className="ess-input w-full text-xs"
-              >
-                <option value="EQUAL_PER_SETUP">Equal per Setup</option>
-                <option value="PROPORTIONAL_DISTANCE">Proportional to Distance</option>
-                <option value="PROPORTIONAL_SETUPS">Proportional to Setups</option>
-              </select>
-            </div>
-            <label className="flex items-center gap-1.5 cursor-pointer">
-              <input
-                type="checkbox"
-                checked={bulkCfg.exportCombinedWorkbook}
-                onChange={(e) => setBulkCfg({ ...bulkCfg, exportCombinedWorkbook: e.target.checked })}
-              />
-              Export Combined Closure Summary Excel
-            </label>
-          </div>
-        );
     }
   };
 
   return (
     <div className="flex flex-col h-full gap-2.5 overflow-hidden">
       {/* Header Banner */}
-      <div className="relative ess-tool-header overflow-hidden px-4 py-2.5 flex items-center justify-between gap-4 shrink-0">
-        <img
-          src={BANNER_HIGHWAY_IMG}
-          alt=""
-          referrerPolicy="no-referrer"
-          className="absolute right-0 top-0 h-full w-[42%] object-cover opacity-50 pointer-events-none select-none"
-        />
-        <div
-          className="absolute inset-0 pointer-events-none"
-          style={{
-            background:
-              'linear-gradient(90deg, #082352 0%, #0d3a80 56%, rgba(13, 58, 128, 0.72) 76%, rgba(8, 35, 82, 0.25) 100%)',
-          }}
-        />
-        <div className="relative z-10 flex items-center gap-3 min-w-0">
+      <div className="ess-tool-header px-3.5 py-2 flex items-center justify-between gap-4 shrink-0">
+        <div className="flex items-center gap-3 min-w-0">
           <button
             type="button"
             onClick={goBack}
             title="Back"
-            className="p-1.5 rounded-md bg-white/10 hover:bg-white/20 border border-white/20 text-white shrink-0"
+            className="p-1.5 rounded border border-[var(--cad-border)] bg-[var(--cad-card-alt)] hover:bg-[var(--cad-card-hover)] text-[var(--cad-text)] shrink-0"
           >
             <ArrowLeft className="w-4 h-4" />
           </button>
-          <div className="w-10 h-10 rounded-lg bg-gradient-to-b from-amber-500 to-orange-600 text-white flex items-center justify-center shadow-md border border-white/25 shrink-0">
+          <div className="w-9 h-9 rounded-md bg-amber-500/20 border border-amber-500/40 text-amber-500 flex items-center justify-center shrink-0">
             <Layers className="w-5 h-5" />
           </div>
           <div className="min-w-0">
-            <h1 className="text-base sm:text-lg font-extrabold text-white tracking-tight truncate">
-              <span className="text-amber-300">Global Bulk Processing :</span> Multi-File Batch Engine (Tools 01 – 11)
+            <h1 className="text-sm sm:text-base font-bold text-[var(--cad-text)] tracking-tight truncate">
+              Global Bulk Processing (Tools 01 – 10)
             </h1>
-            <p className="text-xs text-sky-100/90 truncate">
-              Asynchronous queue manager reusing core survey, levelling, CAD DXF/SCR, KML/KMZ, and Excel services with error isolation &amp; 8-sheet batch reporting
+            <p className="text-xs text-[var(--cad-text-secondary)] truncate">
+              Batch processing queue for survey, CAD, GIS, and Excel workflows.
             </p>
           </div>
         </div>
-        <div className="relative z-10 hidden md:flex items-center gap-2 shrink-0 text-xs font-mono text-emerald-200 bg-[#071d42]/85 border border-emerald-400/40 px-3 py-1.5 rounded-md">
-          <ShieldCheck className="w-4 h-4 text-emerald-400" />
+        <div className="hidden md:flex items-center gap-1.5 shrink-0 text-[11px] font-mono text-emerald-500 bg-emerald-500/10 border border-emerald-500/35 px-2.5 py-1 rounded">
+          <ShieldCheck className="w-3.5 h-3.5" />
           Safe Mode: Originals Preserved
         </div>
       </div>
@@ -1125,7 +1077,7 @@ export const BulkProcessingView: React.FC = () => {
             {/* 1. Select Tool & Add Files */}
             <div className="ess-panel">
               <div className="ess-panel-header px-3 py-1.5 text-xs font-bold">
-                1. Select Tool (01–11) &amp; Queue Files
+                1. Select Tool (01–10) &amp; Queue Files
               </div>
               <div className="p-3 space-y-2.5 text-xs">
                 <div>
@@ -1135,7 +1087,7 @@ export const BulkProcessingView: React.FC = () => {
                     onChange={(e) => setSelectedTool(e.target.value as ToolId)}
                     className="ess-input w-full font-semibold text-xs"
                   >
-                    {TOOLS_CATALOG.filter((t) => t.id !== 'tool-12' && t.id !== 'tool-13').map((t) => (
+                    {TOOLS_CATALOG.map((t) => (
                       <option key={t.id} value={t.id}>
                         Tool {t.number} — {t.name}
                       </option>
@@ -1166,7 +1118,7 @@ export const BulkProcessingView: React.FC = () => {
                 <input
                   ref={listImportRef}
                   type="file"
-                  accept=".txt,.csv"
+                  accept=".txt"
                   onChange={handleImportFileList}
                   className="hidden"
                 />
@@ -1187,12 +1139,19 @@ export const BulkProcessingView: React.FC = () => {
                   }`}
                 >
                   <Upload className="w-5 h-5 mx-auto mb-1 text-blue-700" />
-                  <div className="font-bold text-xs">Drag &amp; Drop Multiple Files Here</div>
-                  <div className="text-[11px] text-slate-500">or click to browse local engineering files</div>
+                  <div className="font-bold text-xs">Drag &amp; Drop Instrument / CAD Files Here</div>
+                  <div className="text-[11px] text-slate-500">or click to browse (.txt, .dxf, .kml, .kmz)</div>
                 </div>
 
                 {/* Intake Action Buttons */}
-                <div className="grid grid-cols-3 gap-1.5">
+                <div className="grid grid-cols-2 gap-1.5">
+                  <button
+                    type="button"
+                    onClick={handleQueueActiveDataSheet}
+                    className="ess-btn-green col-span-2 px-2 py-1.5 rounded text-[11px] font-bold flex items-center justify-center gap-1.5"
+                  >
+                    <FileSpreadsheet className="w-3.5 h-3.5 shrink-0" /> Queue Active Excel Data Sheet
+                  </button>
                   <button
                     type="button"
                     onClick={() => filePickerRef.current?.click()}
@@ -1210,26 +1169,18 @@ export const BulkProcessingView: React.FC = () => {
                   <button
                     type="button"
                     onClick={() => listImportRef.current?.click()}
-                    className="ess-btn-white px-2 py-1.5 rounded text-[11px] font-bold flex items-center justify-center gap-1"
+                    className="ess-btn-white col-span-2 px-2 py-1.5 rounded text-[11px] font-bold flex items-center justify-center gap-1"
                   >
-                    <ListChecks className="w-3.5 h-3.5 shrink-0 text-blue-700" /> Import List
+                    <ListChecks className="w-3.5 h-3.5 shrink-0 text-blue-700" /> Import Batch List (.txt)
                   </button>
                 </div>
 
-                {/* Sample Batch Loader for Instant Testing */}
-                <div className="pt-2 border-t border-blue-200 flex items-center justify-between gap-2">
-                  <label className="flex items-center gap-1.5 text-[11px] text-slate-700 cursor-pointer">
-                    <input
-                      type="checkbox"
-                      checked={includeCorruptSample}
-                      onChange={(e) => setIncludeCorruptSample(e.target.checked)}
-                    />
-                    Include 1 corrupt test file
-                  </label>
+                {/* Sample Batch Loader */}
+                <div className="pt-2 border-t border-blue-200 flex items-center justify-end gap-2">
                   <button
                     type="button"
                     onClick={handleLoadSampleBatch}
-                    className="ess-btn-purple px-2.5 py-1 rounded text-[11px] font-bold flex items-center gap-1 shrink-0"
+                    className="ess-btn-purple w-full px-2.5 py-1.5 rounded text-[11px] font-bold flex items-center justify-center gap-1"
                   >
                     <Database className="w-3.5 h-3.5" /> Load Sample Batch
                   </button>
@@ -1272,40 +1223,53 @@ export const BulkProcessingView: React.FC = () => {
                   </div>
                 </div>
 
-                <div className="grid grid-cols-2 gap-2">
-                  <div>
-                    <label className="block text-[11px] font-semibold text-slate-700">Worker Limit:</label>
-                    <select
-                      value={bulkCfg.workerLimit}
-                      onChange={(e) => setBulkCfg({ ...bulkCfg, workerLimit: parseInt(e.target.value, 10) })}
-                      className="ess-input w-full font-mono text-xs"
-                    >
-                      <option value={1}>1 Worker (Serial)</option>
-                      <option value={2}>2 Workers (Balanced)</option>
-                      <option value={3}>3 Workers</option>
-                      <option value={4}>4 Workers (Max)</option>
-                    </select>
-                  </div>
-                  <div className="flex flex-col justify-end">
-                    <label className="flex items-center gap-1.5 text-[11px] cursor-pointer">
+                <button
+                  type="button"
+                  onClick={() => setShowAdvancedExec((v) => !v)}
+                  className="flex items-center gap-1.5 text-[11px] font-bold text-blue-900 hover:text-blue-700 pt-1"
+                >
+                  {showAdvancedExec ? <ChevronDown className="w-3.5 h-3.5" /> : <ChevronRight className="w-3.5 h-3.5" />}
+                  Advanced Execution Options
+                </button>
+
+                {showAdvancedExec && (
+                  <div className="space-y-2 pt-1 border-t border-slate-200">
+                    <div className="grid grid-cols-2 gap-2">
+                      <div>
+                        <label className="block text-[11px] font-semibold text-slate-700">Worker Limit:</label>
+                        <select
+                          value={bulkCfg.workerLimit}
+                          onChange={(e) => setBulkCfg({ ...bulkCfg, workerLimit: parseInt(e.target.value, 10) })}
+                          className="ess-input w-full font-mono text-xs"
+                        >
+                          <option value={1}>1 Worker (Serial)</option>
+                          <option value={2}>2 Workers (Balanced)</option>
+                          <option value={3}>3 Workers</option>
+                          <option value={4}>4 Workers (Max)</option>
+                        </select>
+                      </div>
+                      <div className="flex flex-col justify-end">
+                        <label className="flex items-center gap-1.5 text-[11px] cursor-pointer">
+                          <input
+                            type="checkbox"
+                            checked={bulkCfg.includeDxfWithScr}
+                            onChange={(e) => setBulkCfg({ ...bulkCfg, includeDxfWithScr: e.target.checked })}
+                          />
+                          Include DXF + SCR
+                        </label>
+                      </div>
+                    </div>
+
+                    <label className="flex items-center gap-1.5 text-[11px] text-slate-700 cursor-pointer">
                       <input
                         type="checkbox"
-                        checked={bulkCfg.includeDxfWithScr}
-                        onChange={(e) => setBulkCfg({ ...bulkCfg, includeDxfWithScr: e.target.checked })}
+                        checked={bulkCfg.serializeCadOps}
+                        onChange={(e) => setBulkCfg({ ...bulkCfg, serializeCadOps: e.target.checked })}
                       />
-                      Include DXF + SCR
+                      Serialize CAD drawing jobs (safe drawing updates)
                     </label>
                   </div>
-                </div>
-
-                <label className="flex items-center gap-1.5 text-[11px] text-slate-700 cursor-pointer pt-0.5">
-                  <input
-                    type="checkbox"
-                    checked={bulkCfg.serializeCadOps}
-                    onChange={(e) => setBulkCfg({ ...bulkCfg, serializeCadOps: e.target.checked })}
-                  />
-                  Serialize CAD drawing jobs (1 worker for Tools 07–10 safety)
-                </label>
+                )}
               </div>
             </div>
           </div>
@@ -1462,7 +1426,7 @@ export const BulkProcessingView: React.FC = () => {
                   Batch Queue Manager ({jobs.length} Job{jobs.length === 1 ? '' : 's'})
                 </span>
                 <span className="text-[11px] font-mono text-sky-200">
-                  Output Dir: /{bulkCfg.outputFolder}/
+                  Output Folder: {bulkCfg.outputFolder}
                 </span>
               </div>
 
@@ -1477,7 +1441,7 @@ export const BulkProcessingView: React.FC = () => {
                           onChange={toggleSelectAll}
                         />
                       </th>
-                      <th className="w-24">Job ID</th>
+                      <th className="w-12 text-center">#</th>
                       <th>File Name</th>
                       <th className="w-36">Tool</th>
                       <th className="w-28">Status</th>
@@ -1487,7 +1451,7 @@ export const BulkProcessingView: React.FC = () => {
                     </tr>
                   </thead>
                   <tbody>
-                    {jobs.map((job) => {
+                    {jobs.map((job, idx) => {
                       const toolDef = TOOLS_CATALOG.find((t) => t.id === job.toolId)!;
                       const isSel = selectedJobIds.includes(job.jobId);
                       return (
@@ -1499,7 +1463,7 @@ export const BulkProcessingView: React.FC = () => {
                               onChange={() => toggleSelectJob(job.jobId)}
                             />
                           </td>
-                          <td className="font-mono text-[11px] font-bold text-blue-950">{job.jobId}</td>
+                          <td className="font-mono text-[11px] text-center font-bold text-blue-950">{idx + 1}</td>
                           <td>
                             <div className="font-semibold text-slate-900 truncate max-w-[190px]" title={job.fileName}>
                               {job.fileName}
@@ -1670,7 +1634,7 @@ export const BulkProcessingView: React.FC = () => {
             <div className="ess-panel-header px-4 py-2.5 flex items-center justify-between">
               <span className="text-sm font-bold flex items-center gap-2">
                 <FolderOpen className="w-4 h-4 text-amber-300" />
-                Output Folder: /{bulkCfg.outputFolder}/ ({metrics.allOutputs.length} Files)
+                Output Folder: {bulkCfg.outputFolder} ({metrics.allOutputs.length} Files)
               </span>
               <button
                 type="button"

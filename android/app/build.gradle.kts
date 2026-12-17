@@ -6,8 +6,7 @@ plugins {
 }
 
 val versionManifestFile = rootProject.projectDir.parentFile.resolve("version.json")
-@Suppress("UNCHECKED_CAST")
-val versionManifest = JsonSlurper().parse(versionManifestFile) as Map<String, Any>
+val versionManifest = JsonSlurper().parse(versionManifestFile) as Map<*, *>
 val appVersionName = (versionManifest["version"] as? String) ?: "1.0.0"
 val semverParts = appVersionName.split(".").map { it.toIntOrNull() ?: 0 }
 val computedVersionCode =

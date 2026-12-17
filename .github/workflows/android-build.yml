@@ -56,25 +56,42 @@ jobs:
           distribution: "temurin"
           java-version: "17"
 
-      - name: 7. Setup Android SDK (API 35)
-        uses: android-actions/setup-android@v3
+      - name: 7. Setup Android SDK (API 35) & accept licenses
+        run: |
+          SDK_DIR="${ANDROID_HOME:-/usr/local/lib/android/sdk}"
+          if [ ! -d "${SDK_DIR}/cmdline-tools" ]; then
+            SDK_DIR="${RUNNER_TEMP}/android-sdk"
+            mkdir -p "${SDK_DIR}/cmdline-tools"
+            curl -sSL https://dl.google.com/android/repository/commandlinetools-linux-11076708_latest.zip -o "${RUNNER_TEMP}/cmdline-tools.zip"
+            unzip -q "${RUNNER_TEMP}/cmdline-tools.zip" -d "${SDK_DIR}/cmdline-tools"
+            mv "${SDK_DIR}/cmdline-tools/cmdline-tools" "${SDK_DIR}/cmdline-tools/latest"
+            rm -f "${RUNNER_TEMP}/cmdline-tools.zip"
+          fi
+          [ -w "${SDK_DIR}" ] || sudo chown -R "$(id -u):$(id -g)" "${SDK_DIR}"
+          CMDLINE_BIN="${SDK_DIR}/cmdline-tools/latest/bin"
+          if [ ! -x "${CMDLINE_BIN}/sdkmanager" ]; then
+            CMDLINE_BIN="$(dirname "$(find "${SDK_DIR}/cmdline-tools" -name sdkmanager -type f | head -n 1)")"
+          fi
+          echo "ANDROID_HOME=${SDK_DIR}" >> "$GITHUB_ENV"
+          echo "ANDROID_SDK_ROOT=${SDK_DIR}" >> "$GITHUB_ENV"
+          echo "${CMDLINE_BIN}" >> "$GITHUB_PATH"
+          echo "${SDK_DIR}/platform-tools" >> "$GITHUB_PATH"
+          yes | "${CMDLINE_BIN}/sdkmanager" --sdk_root="${SDK_DIR}" --licenses >/dev/null || true
+          "${CMDLINE_BIN}/sdkmanager" --sdk_root="${SDK_DIR}" "platform-tools" "platforms;android-35" "build-tools;35.0.0"
 
-      - name: 8. Install Android 35 platform & build-tools
-        run: sdkmanager "platform-tools" "platforms;android-35" "build-tools;35.0.0"
-
-      - name: 9. Setup Gradle 8.10.2
+      - name: 8. Setup Gradle 8.10.2
         uses: gradle/actions/setup-gradle@v4
         with:
           gradle-version: "8.10.2"
 
-      - name: 10. Build Debug APK (EngineeringSurveySuite.apk)
+      - name: 9. Build Debug APK (EngineeringSurveySuite.apk)
         working-directory: android
         run: |
           gradle assembleDebug --no-daemon --stacktrace
           mkdir -p ../dist-android
           cp app/build/outputs/apk/debug/app-debug.apk ../dist-android/EngineeringSurveySuite.apk
 
-      - name: 11. Build Signed Release APK & AAB (when signing secrets are configured)
+      - name: 10. Build Signed Release APK & AAB (when signing secrets are configured)
         working-directory: android
         env:
           ANDROID_KEYSTORE_BASE64: ${{ secrets.ANDROID_KEYSTORE_BASE64 }}
@@ -97,25 +114,25 @@ jobs:
             echo "RELEASE_SIGNED=false" >> "$GITHUB_ENV"
           fi
 
-      - name: 12. Clean temporary Android keystore
+      - name: 11. Clean temporary Android keystore
         if: always()
         run: rm -f "${RUNNER_TEMP}/release-keystore.jks"
 
-      - name: 13. Validate APK metadata, signatures & generate SHA-256 checksums
+      - name: 12. Validate APK metadata, signatures & generate SHA-256 checksums
         run: |
           BT_DIR="${ANDROID_HOME}/build-tools/35.0.0"
           echo "=== Debug APK Badging ==="
-          "${BT_DIR}/aapt2" dump badging dist-android/EngineeringSurveySuite.apk | head -n 12
+          "${BT_DIR}/aapt2" dump badging dist-android/EngineeringSurveySuite.apk | grep -E '^(package|sdkVersion|targetSdkVersion|application-label)'
           "${BT_DIR}/apksigner" verify --verbose dist-android/EngineeringSurveySuite.apk
           if [ -f "dist-android/EngineeringSurveySuite-release.apk" ]; then
             echo "=== Signed Release APK Verification ==="
-            "${BT_DIR}/aapt2" dump badging dist-android/EngineeringSurveySuite-release.apk | head -n 12
+            "${BT_DIR}/aapt2" dump badging dist-android/EngineeringSurveySuite-release.apk | grep -E '^(package|sdkVersion|targetSdkVersion|application-label)'
             "${BT_DIR}/apksigner" verify --verbose dist-android/EngineeringSurveySuite-release.apk
           fi
           (cd dist-android && sha256sum EngineeringSurveySuite* > SHA256SUMS.txt)
           cat dist-android/SHA256SUMS.txt
 
-      - name: 14. Upload Android APK & AAB artifacts
+      - name: 13. Upload Android APK & AAB artifacts
         if: always()
         uses: actions/upload-artifact@v4
         with:
@@ -123,7 +140,7 @@ jobs:
           path: dist-android/
           retention-days: 30
 
-      - name: 15. Write Android build summary
+      - name: 14. Write Android build summary
         if: always()
         run: |
           {

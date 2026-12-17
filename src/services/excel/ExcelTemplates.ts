@@ -17,7 +17,7 @@ export interface ExcelTemplateDescriptor {
   id: string;
   number: number;
   name: string;
-  category: 'Survey' | 'Levelling' | 'Road & Alignment' | 'Autodesk' | 'Project & QC';
+  category: 'Survey' | 'Road & Alignment' | 'Autodesk';
   toolRef: string;
   description: string;
   featuresIncluded: string[];
@@ -47,49 +47,13 @@ export const ENGINEERING_EXCEL_TEMPLATES: ExcelTemplateDescriptor[] = [
     number: 3,
     name: 'Total Station Raw Data Template',
     category: 'Survey',
-    toolRef: 'Tools 01, 03, 13',
+    toolRef: 'Tools 01, 03',
     description: 'Station setup, horizontal/vertical angles, slope distance, prism constant, and computed Easting/Northing/RL formulas.',
     featuresIncluded: ['SUM/AVERAGE Formulas', 'Excel Table', 'Freeze Panes'],
   },
   {
-    id: 'auto-level-field-book',
-    number: 4,
-    name: 'Auto Level Field Book Template',
-    category: 'Levelling',
-    toolRef: 'Tool 11',
-    description: 'BS, IS, FS, HI, Rise, Fall, RL, Distance, Remarks with live formula checks (Sum BS - Sum FS) and protected formula option.',
-    featuresIncluded: ['Levelling Formulas', 'Chart', 'Formula Cell Lock Option'],
-  },
-  {
-    id: 'fly-levelling-calc',
-    number: 5,
-    name: 'Fly Levelling Calculation Template',
-    category: 'Levelling',
-    toolRef: 'Tool 11',
-    description: 'Closed fly-levelling run with misclosure tolerance comparison (12*sqrt(K) mm), proportional correction, and Adjusted RL.',
-    featuresIncluded: ['Tolerance IF Formula', 'Line/Profile Chart', 'Named Ranges'],
-  },
-  {
-    id: 'rise-fall-calc',
-    number: 6,
-    name: 'Rise & Fall Calculation Template',
-    category: 'Levelling',
-    toolRef: 'Tool 11',
-    description: 'Dedicated Rise & Fall levelling calculation sheet with ΣRise − ΣFall arithmetic check and conditional rise/fall highlighting.',
-    featuresIncluded: ['Rise/Fall IF Formulas', 'Arithmetic Verification', 'Data Bars CF'],
-  },
-  {
-    id: 'hi-method-calc',
-    number: 7,
-    name: 'Height of Instrument Calculation Template',
-    category: 'Levelling',
-    toolRef: 'Tool 11',
-    description: 'Height of Instrument (HI = RL + BS) collimation worksheet supporting Change Points without double-counting.',
-    featuresIncluded: ['HI Formulas', 'Table Styling', 'Page Setup'],
-  },
-  {
     id: 'chainage-calc',
-    number: 8,
+    number: 4,
     name: 'Chainage Calculation Template',
     category: 'Road & Alignment',
     toolRef: 'Tool 06',
@@ -98,7 +62,7 @@ export const ENGINEERING_EXCEL_TEMPLATES: ExcelTemplateDescriptor[] = [
   },
   {
     id: 'alignment-geometry',
-    number: 9,
+    number: 5,
     name: 'Alignment Geometry Template',
     category: 'Road & Alignment',
     toolRef: 'Tools 02, 06, 09',
@@ -107,34 +71,34 @@ export const ENGINEERING_EXCEL_TEMPLATES: ExcelTemplateDescriptor[] = [
   },
   {
     id: 'cross-section-data',
-    number: 10,
+    number: 6,
     name: 'Cross-Section Data Template',
     category: 'Road & Alignment',
-    toolRef: 'Tools 08, 11',
+    toolRef: 'Tools 06, 08',
     description: 'Chainage-wise offset (-12m to +12m), Existing Ground RL, Proposed FRL, and cut/fill depth conditional formatting.',
     featuresIncluded: ['Cut/Fill Color Scale', 'Multi-Sheet', 'Combo Chart'],
   },
   {
     id: 'longitudinal-profile',
-    number: 11,
+    number: 7,
     name: 'Longitudinal Profile Data Template',
     category: 'Road & Alignment',
-    toolRef: 'Tools 06, 11',
+    toolRef: 'Tools 06, 08',
     description: 'Station chainage, NGL vs Design FRL, grade %, cut/fill depth, and live NGL vs FRL longitudinal profile chart.',
     featuresIncluded: ['Dual-Series Line Chart', 'Grade Formula', 'Data Bars CF'],
   },
   {
     id: 'civil3d-cogo-point',
-    number: 12,
+    number: 8,
     name: 'Civil 3D COGO Point Template',
     category: 'Autodesk',
-    toolRef: 'Civil 3D / Tool 13',
+    toolRef: 'Civil 3D Bridge',
     description: 'PNEZD format (Point Number, Northing, Easting, Elevation, Raw Description, Point Group) ready for Civil 3D import.',
     featuresIncluded: ['Point Group Validation', 'Excel Table', 'Hyperlinks'],
   },
   {
     id: 'layer-wise-export',
-    number: 13,
+    number: 9,
     name: 'Layer-Wise Export Template',
     category: 'Autodesk',
     toolRef: 'Tool 10',
@@ -143,38 +107,20 @@ export const ENGINEERING_EXCEL_TEMPLATES: ExcelTemplateDescriptor[] = [
   },
   {
     id: 'cut-fill-earthwork',
-    number: 14,
+    number: 10,
     name: 'Cut & Fill / Earthwork Summary Template',
     category: 'Road & Alignment',
-    toolRef: 'Tools 08, 11, 12',
+    toolRef: 'Tools 06, 08',
     description: 'Average-end-area prismoidal cut and fill volume computation across highway chainages with cumulative mass-haul curve.',
     featuresIncluded: ['Volume Formulas', 'Column Chart', 'Currency/Number Formats'],
   },
   {
-    id: 'project-drawing-inventory',
-    number: 15,
-    name: 'Project Drawing Inventory Template',
-    category: 'Project & QC',
-    toolRef: 'Tool 12',
-    description: 'Master project deliverable register tracking DWG/DXF/LandXML/XLSX sheets, CRS, version, status, and internal hyperlinks.',
-    featuresIncluded: ['Status Dropdown & CF', 'Workbook Hyperlinks', 'Sheet Protection Ready'],
-  },
-  {
-    id: 'survey-data-validation',
-    number: 16,
-    name: 'Survey Data Validation Template',
-    category: 'Project & QC',
-    toolRef: 'Tool 13',
-    description: 'QC audit log with Green (Valid), Yellow (Warning), Red (Error) rules, numeric bounds validation, and error summary chart.',
-    featuresIncluded: ['Green/Yellow/Red CF', 'Strict Data Validation', 'Summary Chart'],
-  },
-  {
     id: 'autodesk-data-exchange',
-    number: 17,
+    number: 11,
     name: 'Autodesk Data Exchange Template',
     category: 'Autodesk',
-    toolRef: 'Central Autodesk & AutoLISP',
-    description: 'Standardized exchange sheet mapping Layer, Entity Type, Handle, X, Y, Z, Rotation, TextHeight for AutoCAD & AutoLISP.',
+    toolRef: 'Central Autodesk Bridge',
+    description: 'Standardized exchange sheet mapping Layer, Entity Type, Handle, X, Y, Z, Rotation, TextHeight for AutoCAD & Civil 3D.',
     featuresIncluded: ['Entity Type Dropdown', 'Named Range', 'AutoFilter & Table'],
   },
 ];
@@ -311,52 +257,6 @@ export function buildEngineeringExcelTemplate(templateId: string): ExcelWorkbook
       return wb;
     }
 
-    case 'auto-level-field-book':
-    case 'fly-levelling-calc':
-    case 'rise-fall-calc':
-    case 'hi-method-calc': {
-      const titleMap: Record<string, string> = {
-        'auto-level-field-book': '04_Auto_Level_FieldBook.xlsx',
-        'fly-levelling-calc': '05_Fly_Levelling_Calculation.xlsx',
-        'rise-fall-calc': '06_Rise_and_Fall_Levelling.xlsx',
-        'hi-method-calc': '07_Height_of_Instrument_Calculation.xlsx',
-      };
-      let wb = ExcelWorkbookService.createWorkbook(titleMap[templateId] || 'Auto_Level_Template.xlsx');
-      wb = populateAndFormat(
-        wb,
-        'Level_Book',
-        ['Station', 'BS', 'IS', 'FS', 'Rise', 'Fall', 'HI', 'Calculated RL', 'Dist (m)', 'Remarks'],
-        [
-          ['BM1', 1.25, '', '', 0, 0, '=H2+B2', 100.0, 0, 'Starting BM'],
-          ['CP1', 1.45, '', 1.85, '=IF(B2-D3>0,B2-D3,0)', '=IF(D3-B2>0,D3-B2,0)', '=H3+B3', '=G2-D3', 250, 'Change Point 1'],
-          ['P1', '', 1.625, '', '=IF(B3-C4>0,B3-C4,0)', '=IF(C4-B3>0,C4-B3,0)', '=G3', '=G3-C4', 150, 'Culvert Invert'],
-          ['CP2', 1.325, '', 1.725, '=IF(C4-D5>0,C4-D5,0)', '=IF(D5-C4>0,D5-C4,0)', '=H5+B5', '=G3-D5', 200, 'Change Point 2'],
-          ['BM2', '', '', 1.492, '=IF(B5-D6>0,B5-D6,0)', '=IF(D6-B5>0,D6-B5,0)', '=G5', '=G5-D6', 250, 'Closing BM'],
-          ['CHECK SUMS', '=SUM(B2:B6)', '', '=SUM(D2:D6)', '=SUM(E2:E6)', '=SUM(F2:F6)', '=B7-D7', '=H6-H2', '=SUM(I2:I6)', 'Arithmetic Check'],
-        ],
-        { tabColor: '#0F766E', numericCols: [1, 2, 3, 4, 5, 6, 7], tableName: 'AutoLevelBook' }
-      );
-      const sId = wb.sheets[0].id;
-      wb = ExcelChartService.addChart(wb, sId, {
-        title: 'Reduced Level Elevation Profile',
-        type: 'line',
-        categoryRange: 'Level_Book!$A$2:$A$6',
-        xAxisTitle: 'Station',
-        yAxisTitle: 'Reduced Level (m)',
-        showLegend: true,
-        showDataLabels: true,
-        position: { fromCol: 1, fromRow: 9, toCol: 8, toRow: 23 },
-        series: [{ name: 'Calculated RL (m)', valuesRange: 'Level_Book!$H$2:$H$6', colorHex: '#0F766E' }],
-      });
-      wb = ExcelConditionalFormattingService.addRule(wb, sId, {
-        sqref: 'E2:E6',
-        type: 'dataBar',
-        priority: 1,
-        barColor: '#16A34A',
-      });
-      return ExcelWorkbookService.recalculateAll(wb);
-    }
-
     case 'longitudinal-profile':
     case 'cross-section-data': {
       const isLs = templateId === 'longitudinal-profile';
@@ -433,56 +333,6 @@ export function buildEngineeringExcelTemplate(templateId: string): ExcelWorkbook
       return ExcelWorkbookService.recalculateAll(wb);
     }
 
-    case 'survey-data-validation': {
-      let wb = ExcelWorkbookService.createWorkbook('16_Survey_Data_Validation_Template.xlsx');
-      wb = populateAndFormat(
-        wb,
-        'QC_Validation_Log',
-        ['Row', 'Point ID', 'Easting (X)', 'Northing (Y)', 'Elevation (Z)', 'QC Status', 'Error / Message'],
-        [
-          [1, 'BM-01', 567432.122, 2468012.457, 52.32, 'Valid', 'Passed all checks'],
-          [2, 'P-101', 567519.346, 2468066.851, 52.47, 'Valid', 'Passed all checks'],
-          [3, 'P-102', 567603.781, 2468128.394, 9999.0, 'Warning', 'Elevation exceeds 1500m site threshold'],
-          [4, 'P-101', 0, 2468174.968, 52.78, 'Error', 'Duplicate Point ID & zero Easting coordinate'],
-        ],
-        { tabColor: '#D97706', numericCols: [2, 3, 4], tableName: 'ValidationAudit' }
-      );
-      const sId = wb.sheets[0].id;
-      wb = ExcelDataValidationService.addRule(wb, sId, {
-        sqref: 'F2:F500',
-        type: 'list',
-        formula1: 'Valid,Warning,Error',
-      });
-      wb = ExcelConditionalFormattingService.addRule(wb, sId, {
-        sqref: 'F2:F500',
-        type: 'equal',
-        formula1: 'Valid',
-        priority: 1,
-        fillColor: '#DCFCE7',
-        fontColor: '#166534',
-        bold: true,
-      });
-      wb = ExcelConditionalFormattingService.addRule(wb, sId, {
-        sqref: 'F2:F500',
-        type: 'equal',
-        formula1: 'Warning',
-        priority: 2,
-        fillColor: '#FEF9C3',
-        fontColor: '#854D0E',
-        bold: true,
-      });
-      wb = ExcelConditionalFormattingService.addRule(wb, sId, {
-        sqref: 'F2:F500',
-        type: 'equal',
-        formula1: 'Error',
-        priority: 3,
-        fillColor: '#FEE2E2',
-        fontColor: '#991B1B',
-        bold: true,
-      });
-      return wb;
-    }
-
     case 'cut-fill-earthwork': {
       let wb = ExcelWorkbookService.createWorkbook('14_Cut_Fill_Earthwork_Summary.xlsx');
       wb = populateAndFormat(
@@ -549,14 +399,6 @@ export function buildEngineeringExcelTemplate(templateId: string): ExcelWorkbook
             [101, 2468012.457, 567432.122, 52.32, 'BM Brass Plug', 'Benchmarks'],
             [102, 2468066.851, 567519.346, 52.47, 'CL Centerline', 'Alignment_CL'],
             [103, 2468128.394, 567603.781, 52.615, 'EDGE Left', 'Road_Edges'],
-          ],
-        },
-        'project-drawing-inventory': {
-          h: ['File Name', 'Folder', 'Type', 'CRS / EPSG', 'Version', 'Status', 'Notes'],
-          rows: [
-            ['NH16_Survey_Corridor.dxf', '01_Input/DXF', 'DXF', 'EPSG:32645', 2, 'Active', 'Primary alignment CAD file'],
-            ['DGPS_Control_Pts.xlsx', '01_Input/Excel', 'XLSX', 'EPSG:32645', 1, 'Validated', 'Verified in Tool 13'],
-            ['Fly_Levelling_Book.xlsx', '04_Reports/Levelling', 'XLSX', 'MSL', 3, 'Approved', 'Adjusted closed loop'],
           ],
         },
         'autodesk-data-exchange': {

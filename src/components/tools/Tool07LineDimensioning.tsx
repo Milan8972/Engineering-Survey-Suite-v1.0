@@ -1,6 +1,8 @@
 import React, { useEffect, useMemo, useState } from 'react';
 import {
   AlertTriangle,
+  ChevronDown,
+  ChevronRight,
   Download,
   FileCode2,
   FileSpreadsheet,
@@ -12,7 +14,6 @@ import {
 } from 'lucide-react';
 import { useSuite } from '../../context/SuiteContext';
 import { AutodeskIntegrationManager } from '../../services/autodesk/AutodeskIntegrationManager';
-import { AutoLispIntegrationManager } from '../../services/autolisp/AutoLispIntegrationManager';
 import { ExcelExportService } from '../../services/autodesk/CentralImportExportService';
 import {
   downloadTextFile,
@@ -51,6 +52,8 @@ export const Tool07LineDimensioning: React.FC = () => {
   const [manualY1, setManualY1] = useState('2578430.000');
   const [manualX2, setManualX2] = useState('625665.000');
   const [manualY2, setManualY2] = useState('2578452.000');
+  const [showManualLine, setShowManualLine] = useState(false);
+  const [showAdvanced, setShowAdvanced] = useState(false);
 
   const availableLayers = useMemo(
     () => Array.from(new Set(cadLines.map((l) => l.layer))),
@@ -68,23 +71,6 @@ export const Tool07LineDimensioning: React.FC = () => {
       computeLineDimension(l.id, l.handle, l.layer, l.x1!, l.y1!, l.x2!, l.y2!, offsetDistance)
     );
   }, [filteredLines, selectedIds, offsetDistance]);
-
-  useEffect(() => {
-    AutoLispIntegrationManager.setToolContext('tool-07', {
-      layer: dimLayer,
-      color: dimColor,
-      textHeight,
-      dimensionLines: dimensions.map((d) => ({
-        handle: d.handle,
-        x1: d.x1,
-        y1: d.y1,
-        x2: d.x2,
-        y2: d.y2,
-        dimMidX: d.midX,
-        dimMidY: d.midY,
-      })),
-    });
-  }, [dimensions, dimLayer, dimColor, textHeight]);
 
   const toggleLine = (id: string) => {
     setSelectedIds((prev) => (prev.includes(id) ? prev.filter((x) => x !== id) : [...prev, id]));
@@ -172,22 +158,22 @@ export const Tool07LineDimensioning: React.FC = () => {
       },
       ents,
       'tool07-dimensions',
-      (tx) => {
+      () => {
         addReport({
           toolId: 'tool-07',
           toolName: 'Tool 07 — Automatic Line Dimensioning',
           title: `Created ${dimensions.length} Aligned Dimensions on Layer "${targetLayer}"`,
-          summary: `Transaction ${tx.id}: Scope: Straight LINE entities only. Offset: ${offsetDistance} m | Style: ${dimStyle}.`,
+          summary: `Straight LINE entities only. Offset: ${offsetDistance} m | Style: ${dimStyle}.`,
           recordCount: dimensions.length,
           status: 'Success',
           details: [
-            `Adapter: ${tx.apiAdapter} | Total dimensioned length: ${dimensions.reduce((a, b) => a + b.length, 0).toFixed(decimals)} m`,
+            `Total dimensioned length: ${dimensions.reduce((a, b) => a + b.length, 0).toFixed(decimals)} m`,
             `Excluded non-LINE entities in drawing: ${nonLineCount}`,
           ],
           outputFile: `${targetLayer}_Dimensions.scr`,
         });
 
-        notify('success', 'Dimensions Created', `Transaction ${tx.id}: Generated ${dimensions.length} aligned dimensions (SCR ready).`);
+        notify('success', 'Dimensions Created', `Generated ${dimensions.length} aligned dimensions (SCR ready).`);
         setCodeModal({
           title: 'Automatic Line Dimensioning — AutoCAD SCR Script',
           subtitle: `${dimensions.length} straight LINE entities dimensioned on layer "${targetLayer}"`,
@@ -303,7 +289,7 @@ export const Tool07LineDimensioning: React.FC = () => {
         suggestedOutputSubfolder="03_Output/DXF"
         onApplyProjectContext={(proj) => {
           setDecimals(proj.coordinatePrecision);
-          notify('info', 'Project Precision Applied', `Dimension precision set to ${proj.coordinatePrecision} decimals from ${proj.projectId}.`);
+          notify('info', 'Project Precision Applied', `Dimension precision set to ${proj.coordinatePrecision} decimals from "${proj.projectName}".`);
         }}
       />
 
@@ -383,22 +369,33 @@ export const Tool07LineDimensioning: React.FC = () => {
                   </table>
                 </div>
 
-                {/* Add Manual Straight LINE */}
-                <div className="pt-1 border-t border-blue-200 space-y-1.5">
-                  <div className="text-[11px] font-bold text-slate-700">Add Straight LINE to Drawing:</div>
-                  <div className="grid grid-cols-4 gap-1.5">
-                    <input type="text" value={manualX1} onChange={(e) => setManualX1(e.target.value)} placeholder="X1" className="ess-input font-mono text-[11px]" />
-                    <input type="text" value={manualY1} onChange={(e) => setManualY1(e.target.value)} placeholder="Y1" className="ess-input font-mono text-[11px]" />
-                    <input type="text" value={manualX2} onChange={(e) => setManualX2(e.target.value)} placeholder="X2" className="ess-input font-mono text-[11px]" />
-                    <input type="text" value={manualY2} onChange={(e) => setManualY2(e.target.value)} placeholder="Y2" className="ess-input font-mono text-[11px]" />
-                  </div>
+                {/* Add Manual Straight LINE (Collapsible) */}
+                <div className="pt-1 border-t border-blue-200">
                   <button
                     type="button"
-                    onClick={handleAddManualLine}
-                    className="ess-btn-blue w-full py-1 rounded text-xs font-semibold flex items-center justify-center gap-1"
+                    onClick={() => setShowManualLine((v) => !v)}
+                    className="flex items-center gap-1 text-[11px] font-semibold text-blue-800 hover:underline"
                   >
-                    <Plus className="w-3.5 h-3.5" /> Add Straight LINE
+                    {showManualLine ? <ChevronDown className="w-3.5 h-3.5" /> : <ChevronRight className="w-3.5 h-3.5" />}
+                    Add Manual Straight LINE
                   </button>
+                  {showManualLine && (
+                    <div className="mt-2 space-y-1.5">
+                      <div className="grid grid-cols-4 gap-1.5">
+                        <input type="text" value={manualX1} onChange={(e) => setManualX1(e.target.value)} placeholder="X1" className="ess-input font-mono text-[11px]" />
+                        <input type="text" value={manualY1} onChange={(e) => setManualY1(e.target.value)} placeholder="Y1" className="ess-input font-mono text-[11px]" />
+                        <input type="text" value={manualX2} onChange={(e) => setManualX2(e.target.value)} placeholder="X2" className="ess-input font-mono text-[11px]" />
+                        <input type="text" value={manualY2} onChange={(e) => setManualY2(e.target.value)} placeholder="Y2" className="ess-input font-mono text-[11px]" />
+                      </div>
+                      <button
+                        type="button"
+                        onClick={handleAddManualLine}
+                        className="ess-btn-blue w-full py-1 rounded text-xs font-semibold flex items-center justify-center gap-1"
+                      >
+                        <Plus className="w-3.5 h-3.5" /> Add Straight LINE
+                      </button>
+                    </div>
+                  )}
                 </div>
               </div>
             </div>
@@ -407,59 +404,76 @@ export const Tool07LineDimensioning: React.FC = () => {
               <div className="ess-panel-header px-3 py-1.5 text-xs font-bold flex items-center gap-1.5">
                 <Ruler className="w-3.5 h-3.5" /> 2. Dimension Settings
               </div>
-              <div className="p-3 grid grid-cols-2 gap-2 text-xs">
-                <div>
-                  <label className="block text-[11px] font-semibold text-slate-700">Dimension Style</label>
-                  <select value={dimStyle} onChange={(e) => setDimStyle(e.target.value)} className="ess-input w-full text-xs">
-                    <option value="Standard">Standard</option>
-                    <option value="ISO-25">ISO-25</option>
-                    <option value="Annotative">Annotative</option>
-                  </select>
+              <div className="p-3 space-y-2.5 text-xs">
+                <div className="grid grid-cols-3 gap-2">
+                  <div>
+                    <label className="block text-[11px] font-semibold text-slate-700">Dimension Layer</label>
+                    <input type="text" value={dimLayer} onChange={(e) => setDimLayer(e.target.value)} className="ess-input w-full font-mono text-xs" />
+                  </div>
+                  <div>
+                    <label className="block text-[11px] font-semibold text-slate-700">Offset (m)</label>
+                    <input
+                      type="number"
+                      step="0.5"
+                      value={offsetDistance}
+                      onChange={(e) => setOffsetDistance(parseFloat(e.target.value) || 0)}
+                      className="ess-input w-full font-mono text-xs"
+                    />
+                  </div>
+                  <div>
+                    <label className="block text-[11px] font-semibold text-slate-700">Color</label>
+                    <select value={dimColor} onChange={(e) => setDimColor(e.target.value as CadColorName)} className="ess-input w-full text-xs">
+                      {(Object.keys(CAD_COLOR_MAP) as CadColorName[]).map((c) => (
+                        <option key={c} value={c}>
+                          {c}
+                        </option>
+                      ))}
+                    </select>
+                  </div>
                 </div>
-                <div>
-                  <label className="block text-[11px] font-semibold text-slate-700">Dimension Layer</label>
-                  <input type="text" value={dimLayer} onChange={(e) => setDimLayer(e.target.value)} className="ess-input w-full font-mono text-xs" />
-                </div>
-                <div>
-                  <label className="block text-[11px] font-semibold text-slate-700">Text Height</label>
-                  <input
-                    type="number"
-                    step="0.25"
-                    min="0.2"
-                    value={textHeight}
-                    onChange={(e) => setTextHeight(parseFloat(e.target.value) || 2.5)}
-                    className="ess-input w-full font-mono text-xs"
-                  />
-                </div>
-                <div>
-                  <label className="block text-[11px] font-semibold text-slate-700">Offset Distance (m)</label>
-                  <input
-                    type="number"
-                    step="0.5"
-                    value={offsetDistance}
-                    onChange={(e) => setOffsetDistance(parseFloat(e.target.value) || 0)}
-                    className="ess-input w-full font-mono text-xs"
-                  />
-                </div>
-                <div>
-                  <label className="block text-[11px] font-semibold text-slate-700">Dimension Color</label>
-                  <select value={dimColor} onChange={(e) => setDimColor(e.target.value as CadColorName)} className="ess-input w-full text-xs">
-                    {(Object.keys(CAD_COLOR_MAP) as CadColorName[]).map((c) => (
-                      <option key={c} value={c}>
-                        {c}
-                      </option>
-                    ))}
-                  </select>
-                </div>
-                <div>
-                  <label className="block text-[11px] font-semibold text-slate-700">Decimals</label>
-                  <select value={decimals} onChange={(e) => setDecimals(parseInt(e.target.value, 10))} className="ess-input w-full font-mono text-xs">
-                    {[1, 2, 3, 4].map((d) => (
-                      <option key={d} value={d}>
-                        {d}
-                      </option>
-                    ))}
-                  </select>
+
+                <div className="pt-1 border-t border-slate-200">
+                  <button
+                    type="button"
+                    onClick={() => setShowAdvanced((v) => !v)}
+                    className="flex items-center gap-1 text-[11px] font-semibold text-blue-800 hover:underline"
+                  >
+                    {showAdvanced ? <ChevronDown className="w-3.5 h-3.5" /> : <ChevronRight className="w-3.5 h-3.5" />}
+                    Advanced Settings
+                  </button>
+                  {showAdvanced && (
+                    <div className="mt-2 grid grid-cols-3 gap-2">
+                      <div>
+                        <label className="block text-[11px] font-semibold text-slate-700">Dim Style</label>
+                        <select value={dimStyle} onChange={(e) => setDimStyle(e.target.value)} className="ess-input w-full text-xs">
+                          <option value="Standard">Standard</option>
+                          <option value="ISO-25">ISO-25</option>
+                          <option value="Annotative">Annotative</option>
+                        </select>
+                      </div>
+                      <div>
+                        <label className="block text-[11px] font-semibold text-slate-700">Text Height</label>
+                        <input
+                          type="number"
+                          step="0.25"
+                          min="0.2"
+                          value={textHeight}
+                          onChange={(e) => setTextHeight(parseFloat(e.target.value) || 2.5)}
+                          className="ess-input w-full font-mono text-xs"
+                        />
+                      </div>
+                      <div>
+                        <label className="block text-[11px] font-semibold text-slate-700">Decimals</label>
+                        <select value={decimals} onChange={(e) => setDecimals(parseInt(e.target.value, 10))} className="ess-input w-full font-mono text-xs">
+                          {[1, 2, 3, 4].map((d) => (
+                            <option key={d} value={d}>
+                              {d}
+                            </option>
+                          ))}
+                        </select>
+                      </div>
+                    </div>
+                  )}
                 </div>
               </div>
             </div>

@@ -23,25 +23,17 @@ import {
   generateTextPlotterScr,
 } from '../../src/services/cadService';
 import { createKmzBlob, generateKmlXml, parseKmlXml } from '../../src/services/kmlService';
-import { AutoLevelConfig, AutoLevelInputRow, computeAutoLevelFieldBook } from '../../src/services/autoLevelService';
 import {
   createInitialProjectsRepository,
   validateProjectFields,
   validateProjectJsonPayload,
 } from '../../src/services/projectManagerService';
-import {
-  autoGuessValidatorMapping,
-  buildRawRecordsFromTable,
-  createSampleValidationDataset,
-  DEFAULT_VALIDATION_CONFIG,
-  runSurveyValidation,
-} from '../../src/services/surveyValidatorService';
 
-test('Suite Catalog enforces strictly 13 numbered tools (01-13) and no Tool 14', () => {
-  assert.equal(TOOLS_CATALOG.length, 13);
+test('Suite Catalog enforces strictly 10 numbered tools (01-10) and no Tools 11-14', () => {
+  assert.equal(TOOLS_CATALOG.length, 10);
   const numbers = TOOLS_CATALOG.map((t) => t.number);
-  assert.deepEqual(numbers, ['01', '02', '03', '04', '05', '06', '07', '08', '09', '10', '11', '12', '13']);
-  assert.equal(TOOLS_CATALOG.some((t) => t.id === ('tool-14' as string)), false);
+  assert.deepEqual(numbers, ['01', '02', '03', '04', '05', '06', '07', '08', '09', '10']);
+  assert.equal(TOOLS_CATALOG.some((t) => ['tool-11', 'tool-12', 'tool-13', 'tool-14'].includes(t.id)), false);
 });
 
 test('Tool 01 & Tool 02: AutoCAD .SCR & ASCII DXF generation', () => {
@@ -172,45 +164,7 @@ test('Tool 06, Tool 07 & Tool 09: Chainage stations, line dimensions & all 6 cus
   }
 });
 
-test('Tool 11: Auto Level HI method, Rise & Fall method, arithmetic checks & distance-proportional adjustment', () => {
-  const rows: AutoLevelInputRow[] = [
-    { id: '1', station: 'BM1', bs: '1.250', is: '', fs: '', distance: '0', remarks: 'Start BM', knownRl: '100.000' },
-    { id: '2', station: 'CP1', bs: '1.450', is: '', fs: '1.850', distance: '250', remarks: 'CP 1' },
-    { id: '3', station: 'P1', bs: '', is: '1.625', fs: '', distance: '150', remarks: 'Intermediate' },
-    { id: '4', station: 'BM2', bs: '', is: '', fs: '1.350', distance: '100', remarks: 'Closing BM' },
-  ];
-  const cfg: AutoLevelConfig = {
-    startingBmRl: 100.0,
-    knownClosingBmRl: 99.89,
-    distanceMode: 'INCREMENTAL',
-    toleranceStandard: '12_SQRT_K',
-    customToleranceCoeff: 12,
-    customToleranceFixedMm: 10,
-    adjustmentMethod: 'PROPORTIONAL_DISTANCE',
-    userDistributionMode: 'WEIGHTS',
-    precision: 3,
-  };
-  const res = computeAutoLevelFieldBook(rows, cfg);
-  assert.equal(res.isValidSequence, true);
-  assert.equal(res.allArithmeticPassed, true);
-  assert.equal(res.setupCount, 2);
-  assert.equal(res.totalDistanceM, 500);
-  // Calculated RL at BM2:
-  // HI1 = 100 + 1.250 = 101.250; CP1 RL = 101.250 - 1.850 = 99.400
-  // HI2 = 99.400 + 1.450 = 100.850; P1 RL = 100.850 - 1.625 = 99.225; BM2 RL = 100.850 - 1.350 = 99.500
-  assert.ok(Math.abs((res.calculatedClosingRl ?? 0) - 99.5) < 1e-6);
-  // Rise & Fall matches HI identically
-  assert.ok(Math.abs((res.rows[3].rlRiseFall ?? 0) - 99.5) < 1e-6);
-  // Adjustment closes cleanly on knownClosingBmRl (99.890)
-  assert.ok(Math.abs((res.adjustedClosingRl ?? 0) - 99.89) < 1e-6);
-
-  // Invalid sequence test (missing BS at starting row)
-  const badRes = computeAutoLevelFieldBook([{ id: 'b1', station: 'BM1', bs: '', is: '', fs: '', distance: '0', remarks: '' }], cfg);
-  assert.equal(badRes.isValidSequence, false);
-  assert.ok(badRes.globalErrors.length > 0);
-});
-
-test('Tool 12: Project Manager field validation, duplicate ID rejection & corrupt JSON recovery', () => {
+test('Shared Project Metadata: field validation, duplicate ID rejection & corrupt JSON recovery', () => {
   const repo = createInitialProjectsRepository();
   assert.ok(repo.length >= 3);
 
@@ -228,29 +182,4 @@ test('Tool 12: Project Manager field validation, duplicate ID rejection & corrup
   const validJson = validateProjectJsonPayload(JSON.stringify(repo[0]));
   assert.equal(validJson.ok, true);
   assert.equal(validJson.project?.projectId, repo[0].projectId);
-});
-
-test('Tool 13: Survey Data Validator detects duplicate IDs, duplicate XY, missing XY & elevation bounds', () => {
-  const sample = createSampleValidationDataset();
-  const mapping = autoGuessValidatorMapping(sample.headers);
-  const raw = buildRawRecordsFromTable(sample.rows, mapping);
-  const { results, summary } = runSurveyValidation(raw, mapping, { ...DEFAULT_VALIDATION_CONFIG });
-
-  assert.equal(results.length, sample.rows.length);
-  assert.ok(summary.validRecords > 0);
-  assert.ok(summary.errorRecords > 0, 'Expected deliberate errors in sample dataset');
-  assert.ok(summary.duplicateIds > 0 || summary.duplicateCoords > 0 || summary.missingCoords > 0);
-
-  // Boundary check: duplicate coordinates & out-of-range elevation
-  const edgeRows = [
-    { PointID: 'P1', Easting: '500000.000', Northing: '2500000.000', Elevation: '50.000' },
-    { PointID: 'P1', Easting: '500000.000', Northing: '2500000.000', Elevation: '9500.000' },
-    { PointID: 'P2', Easting: '', Northing: '2500010.000', Elevation: '-500.000' },
-  ];
-  const map2 = autoGuessValidatorMapping(['PointID', 'Easting', 'Northing', 'Elevation']);
-  const val2 = runSurveyValidation(buildRawRecordsFromTable(edgeRows, map2), map2, { ...DEFAULT_VALIDATION_CONFIG });
-  assert.ok(val2.summary.duplicateIds >= 1);
-  assert.ok(val2.summary.duplicateCoords >= 1);
-  assert.ok(val2.summary.missingCoords >= 1);
-  assert.ok(val2.summary.invalidElevations >= 1);
 });

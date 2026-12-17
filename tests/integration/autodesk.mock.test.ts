@@ -3,10 +3,9 @@ import assert from 'node:assert/strict';
 import { createSampleCadDrawing } from '../../src/data/toolsCatalog';
 import { AutodeskIntegrationManager } from '../../src/services/autodesk/AutodeskIntegrationManager';
 import { createInitialCivil3DDocument } from '../../src/services/autodesk/Civil3DServices';
-import { AutoLispIntegrationManager } from '../../src/services/autolisp/AutoLispIntegrationManager';
 
 /**
- * TIER 2: MOCK / IN-APP WORKSPACE AUTODESK & AUTOLISP INTEGRATION TESTS
+ * TIER 2: MOCK / IN-APP WORKSPACE AUTODESK INTEGRATION TESTS
  * Runs cleanly on standard GitHub Actions runners without AutoCAD or Civil 3D installed.
  * Explicitly labeled as Mock / Workspace Adapter tests — never reported as Real Autodesk Host runs.
  */
@@ -28,15 +27,6 @@ test('Tier 2 (Mock Adapter): AutodeskIntegrationManager 8-point workspace & safe
   // Restore clean workspace adapter
   const wsAttempt = AutodeskIntegrationManager.setAdapter('IN_APP_CAD_WORKSPACE');
   assert.equal(wsAttempt.ok, true);
-});
-
-test('Tier 2 (Mock Adapter): AutoLispIntegrationManager 16-point verification suite passes for all 13 tools', () => {
-  const drawing = createSampleCadDrawing();
-  const results = AutoLispIntegrationManager.runVerificationSuite(drawing, 'AutoCAD 2025', 'IN_APP_CAD_WORKSPACE');
-  assert.ok(results.length >= 10);
-  for (const r of results) {
-    assert.equal(r.passed, true, `AutoLISP diagnostic ${r.id} (${r.name}) failed: ${r.details}`);
-  }
 });
 
 /**

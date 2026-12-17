@@ -20,6 +20,7 @@ import { ExcelFormulaService } from './ExcelFormulaService';
 import { ExcelReportService } from './ExcelReportService';
 import { buildEngineeringExcelTemplate, ENGINEERING_EXCEL_TEMPLATES } from './ExcelTemplates';
 import { ExcelVerificationService } from './ExcelVerificationService';
+import { createCleanSurveyWorkbook, SpreadsheetClipboardService } from './SpreadsheetClipboardService';
 import { ExcelWorkbookModel } from './types';
 
 export interface ExcelToolHandoffPayload {
@@ -38,8 +39,9 @@ class ExcelIntegrationManagerClass {
   private activeWorkbookId: string | null = null;
   private listeners = new Set<() => void>();
 
-  // Expose all 19 central services as named capabilities
+  // Expose all central services as named capabilities
   public readonly importService = ExcelImportService;
+  public readonly clipboardService = SpreadsheetClipboardService;
   public readonly exportService = ExcelExportService;
   public readonly workbookService = ExcelWorkbookService;
   public readonly worksheetService = ExcelWorksheetService;
@@ -60,7 +62,7 @@ class ExcelIntegrationManagerClass {
   public readonly verificationService = ExcelVerificationService;
 
   constructor() {
-    const initial = buildEngineeringExcelTemplate('survey-coord-input');
+    const initial = createCleanSurveyWorkbook('Survey_Data_Sheet.xlsx', 'standard');
     this.openWorkbooks = [initial];
     this.activeWorkbookId = initial.id;
   }
@@ -108,7 +110,7 @@ class ExcelIntegrationManagerClass {
 
   closeWorkbookById(id: string): void {
     if (this.openWorkbooks.length <= 1) {
-      const fresh = buildEngineeringExcelTemplate('survey-coord-input');
+      const fresh = createCleanSurveyWorkbook('Survey_Data_Sheet.xlsx', 'standard');
       this.openWorkbooks = [fresh];
       this.activeWorkbookId = fresh.id;
       this.emit();

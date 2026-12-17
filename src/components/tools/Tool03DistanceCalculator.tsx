@@ -1,10 +1,12 @@
-import React, { useMemo, useRef, useState } from 'react';
+import React, { useMemo, useState } from 'react';
 import {
   AlertTriangle,
   ArrowLeftRight,
   Calculator,
+  ChevronDown,
+  ChevronRight,
+  FileDown,
   FileSpreadsheet,
-  FolderOpen,
   Plus,
   Trash2,
   X,
@@ -12,11 +14,13 @@ import {
 import { useSuite } from '../../context/SuiteContext';
 import { SAMPLE_DISTANCE_PAIRS } from '../../data/toolsCatalog';
 import { AutodeskIntegrationManager } from '../../services/autodesk/AutodeskIntegrationManager';
-import { ExcelExportService, ExcelImportService } from '../../services/autodesk/CentralImportExportService';
+import { ExcelExportService } from '../../services/autodesk/CentralImportExportService';
 import { calculateHorizontalDistance } from '../../services/coordinateMath';
-import { guessColumn } from '../../services/excelService';
+import { SurveySheetBridge } from '../../services/excel';
+import { exportTableToPdf } from '../../services/pdfExportService';
 import { ActiveProjectBar } from '../ActiveProjectBar';
 import { CadCanvas, CadPreviewLine, CadPreviewPoint } from '../CadCanvas';
+import { SpreadsheetDataConnector } from '../SpreadsheetDataConnector';
 import { ToolHeaderBanner } from '../ToolHeaderBanner';
 
 interface DistancePairRow {
@@ -37,7 +41,6 @@ interface DistancePairRow {
  */
 export const Tool03DistanceCalculator: React.FC = () => {
   const { drawing, autodeskStatus, settings, navigate, addReport, notify, requestConfirm } = useSuite();
-  const fileInputRef = useRef<HTMLInputElement | null>(null);
 
   const cadPickPoints = useMemo(
     () => AutodeskIntegrationManager.autocad.selection.selectPointLocations(drawing),
@@ -45,6 +48,7 @@ export const Tool03DistanceCalculator: React.FC = () => {
   );
 
   const [decimals, setDecimals] = useState<number>(settings.defaultPrecision);
+  const [showCalcDetails, setShowCalcDetails] = useState<boolean>(false);
 
   // Quick single-pair input fields (Point 1 & Point 2)
   const [p1Label, setP1Label] = useState('P1');
@@ -104,7 +108,6 @@ export const Tool03DistanceCalculator: React.FC = () => {
     setP2Label(tmpLabel);
     setE2(tmpE);
     setN2(tmpN);
-    notify('info', 'Points Swapped', `Swapped ${p1Label} ⇄ ${p2Label}. ΔE and ΔN signs updated.`);
   };
 
   const handleAddCurrentPairToTable = () => {
@@ -130,57 +133,96 @@ export const Tool03DistanceCalculator: React.FC = () => {
     );
   };
 
-  const handleImportFile = async (e: React.ChangeEvent<HTMLInputElement>) => {
-    const file = e.target.files?.[0];
-    e.target.value = '';
-    if (!file) return;
-    try {
-      const wb = await ExcelImportService.parse(file);
-      const sh = wb.sheets[wb.sheetNames[0]];
-      const hasPairs = sh.headers.some((h) => /e2|x2|easting.*2/i.test(h));
-
-      if (hasPairs) {
-        const e1c = guessColumn(sh.headers, [/e1|x1|easting.*1/i]);
-        const n1c = guessColumn(sh.headers, [/n1|y1|northing.*1/i]);
-        const e2c = guessColumn(sh.headers, [/e2|x2|easting.*2/i]);
-        const n2c = guessColumn(sh.headers, [/n2|y2|northing.*2/i]);
-        const f1c = guessColumn(sh.headers, [/from|p1|point.*1/i]);
-        const f2c = guessColumn(sh.headers, [/to|p2|point.*2/i]);
-        const loaded: DistancePairRow[] = sh.rows.map((r, i) => ({
-          id: `imp-${Date.now()}-${i}`,
-          fromId: String(r[f1c] ?? `P${i * 2 + 1}`),
-          e1: String(r[e1c] ?? ''),
-          n1: String(r[n1c] ?? ''),
-          toId: String(r[f2c] ?? `P${i * 2 + 2}`),
-          e2: String(r[e2c] ?? ''),
-          n2: String(r[n2c] ?? ''),
-        }));
-        setPairs(loaded);
-        notify('success', 'Pairs Imported', `Loaded ${loaded.length} point pairs from "${file.name}".`);
-      } else {
-        // Sequential point list -> consecutive point pairs
-        const ec = guessColumn(sh.headers, [/easting|^x$|^e$/i]);
-        const nc = guessColumn(sh.headers, [/northing|^y$|^n$/i]);
-        const pc = guessColumn(sh.headers, [/point|id|name/i]);
-        const loaded: DistancePairRow[] = [];
-        for (let i = 0; i < sh.rows.length - 1; i++) {
-          loaded.push({
-            id: `seq-${Date.now()}-${i}`,
-            fromId: String(sh.rows[i][pc] ?? `P${i + 1}`),
-            e1: String(sh.rows[i][ec] ?? ''),
-            n1: String(sh.rows[i][nc] ?? ''),
-            toId: String(sh.rows[i + 1][pc] ?? `P${i + 2}`),
-            e2: String(sh.rows[i + 1][ec] ?? ''),
-            n2: String(sh.rows[i + 1][nc] ?? ''),
-          });
-        }
-        if (loaded.length === 0) throw new Error('File must contain at least 2 coordinate rows to form a distance pair.');
-        setPairs(loaded);
-        notify('success', 'Sequential Points Imported', `Built ${loaded.length} consecutive point pairs from "${file.name}".`);
-      }
-    } catch (err) {
-      notify('error', 'Import Error', err instanceof Error ? err.message : 'Unable to parse coordinate file.');
+  const handleLoadFromSheet = () => {
+    const sheetPairs = SurveySheetBridge.extractDistancePairs();
+    if (sheetPairs.length === 0) {
+      notify(
+        'warning',
+        'No Distance Pairs in Sheet',
+        'Enter or paste at least 2 coordinate rows (or From/E1/N1/To/E2/N2 pairs) in the Excel Data Sheet first.'
+      );
+      return;
     }
+    const stamp = Date.now();
+    const loaded: DistancePairRow[] = sheetPairs.map((p, idx) => ({
+      id: `ss-dp-${stamp}-${idx}`,
+      fromId: p.fromId,
+      e1: p.e1,
+      n1: p.n1,
+      toId: p.toId,
+      e2: p.e2,
+      n2: p.n2,
+    }));
+    setPairs(loaded);
+    setSelectedPairId(loaded[0].id);
+    notify('success', 'Loaded from Data Sheet', `Loaded ${loaded.length} horizontal distance pair(s) directly from the spreadsheet.`);
+  };
+
+  const handlePastePairsMatrix = (matrix: string[][], hadHeaders: boolean) => {
+    const headers = hadHeaders ? matrix[0] : [];
+    const dataRows = hadHeaders ? matrix.slice(1) : matrix;
+    if (dataRows.length === 0) {
+      notify('error', 'No Rows Found', 'Clipboard contained headers only.');
+      return;
+    }
+
+    const findHdr = (re: RegExp, fallback: number) => {
+      const idx = headers.findIndex((h) => re.test(h));
+      return idx >= 0 ? idx : fallback;
+    };
+
+    const stamp = Date.now();
+    const hasExplicitPairs =
+      headers.some((h) => /e2|x2|easting.*2/i.test(h)) ||
+      (!hadHeaders && (dataRows[0]?.length ?? 0) >= 6);
+
+    if (hasExplicitPairs) {
+      const f1c = hadHeaders ? findHdr(/from|p1|point.*1/i, 0) : 0;
+      const e1c = hadHeaders ? findHdr(/e1|x1|easting.*1/i, 1) : 1;
+      const n1c = hadHeaders ? findHdr(/n1|y1|northing.*1/i, 2) : 2;
+      const f2c = hadHeaders ? findHdr(/to|p2|point.*2/i, 3) : 3;
+      const e2c = hadHeaders ? findHdr(/e2|x2|easting.*2/i, 4) : 4;
+      const n2c = hadHeaders ? findHdr(/n2|y2|northing.*2/i, 5) : 5;
+      const loaded: DistancePairRow[] = dataRows.map((r, i) => ({
+        id: `pst-dp-${stamp}-${i}`,
+        fromId: String(r[f1c] ?? `P${i * 2 + 1}`).trim(),
+        e1: String(r[e1c] ?? '').trim(),
+        n1: String(r[n1c] ?? '').trim(),
+        toId: String(r[f2c] ?? `P${i * 2 + 2}`).trim(),
+        e2: String(r[e2c] ?? '').trim(),
+        n2: String(r[n2c] ?? '').trim(),
+      }));
+      setPairs(loaded);
+      setSelectedPairId(loaded[0]?.id ?? null);
+      notify('success', 'Pairs Pasted', `Built ${loaded.length} point pairs from clipboard.`);
+      return;
+    }
+
+    if (dataRows.length < 2) {
+      notify('error', 'Insufficient Rows', 'Paste at least 2 sequential point rows (Point, Easting, Northing) to form a distance pair.');
+      return;
+    }
+
+    const colLen = dataRows[0]?.length ?? 0;
+    const pc = hadHeaders ? findHdr(/point|id|name/i, 0) : colLen >= 3 ? 0 : -1;
+    const ec = hadHeaders ? findHdr(/easting|^x$|^e$/i, 1) : colLen >= 3 ? 1 : 0;
+    const nc = hadHeaders ? findHdr(/northing|^y$|^n$/i, 2) : colLen >= 3 ? 2 : 1;
+
+    const loaded: DistancePairRow[] = [];
+    for (let i = 0; i < dataRows.length - 1; i++) {
+      loaded.push({
+        id: `pst-seq-${stamp}-${i}`,
+        fromId: pc >= 0 ? String(dataRows[i][pc] ?? `P${i + 1}`).trim() : `P${i + 1}`,
+        e1: String(dataRows[i][ec] ?? '').trim(),
+        n1: String(dataRows[i][nc] ?? '').trim(),
+        toId: pc >= 0 ? String(dataRows[i + 1][pc] ?? `P${i + 2}`).trim() : `P${i + 2}`,
+        e2: String(dataRows[i + 1][ec] ?? '').trim(),
+        n2: String(dataRows[i + 1][nc] ?? '').trim(),
+      });
+    }
+    setPairs(loaded);
+    setSelectedPairId(loaded[0]?.id ?? null);
+    notify('success', 'Sequential Points Pasted', `Built ${loaded.length} consecutive point pairs from clipboard.`);
   };
 
   const handleExportExcel = () => {
@@ -232,6 +274,32 @@ export const Tool03DistanceCalculator: React.FC = () => {
     });
 
     notify('success', 'Excel Exported', 'Downloaded "Horizontal_Distance_Calculations.xlsx".');
+  };
+
+  const handleExportPdf = () => {
+    if (computedPairs.length === 0) {
+      notify('error', 'No Data', 'Add at least one point pair before exporting PDF.');
+      return;
+    }
+    const name = exportTableToPdf({
+      fileName: 'Horizontal_Distance_Calculations.pdf',
+      title: 'Horizontal Distance Calculation Report',
+      subtitle: `${validPairs.length} valid pairs | Cumulative Distance: ${totalDistance.toFixed(decimals)} m`,
+      headers: ['Pair', 'From', 'E1 (m)', 'N1 (m)', 'To', 'E2 (m)', 'N2 (m)', 'dE (m)', 'dN (m)', 'Distance (m)'],
+      rows: computedPairs.map((c, idx) => [
+        idx + 1,
+        c.row.fromId,
+        c.row.e1,
+        c.row.n1,
+        c.row.toId,
+        c.row.e2,
+        c.row.n2,
+        c.calc ? c.calc.deltaE.toFixed(decimals) : 'ERR',
+        c.calc ? c.calc.deltaN.toFixed(decimals) : 'ERR',
+        c.calc ? c.calc.horizontalDistance.toFixed(decimals) : 'INVALID',
+      ]),
+    });
+    notify('success', 'PDF Exported', `Downloaded "${name}".`);
   };
 
   // Preview geometry for CadCanvas (highlights active pair with ΔE and ΔN dashed right-triangle)
@@ -290,28 +358,6 @@ export const Tool03DistanceCalculator: React.FC = () => {
         toolNumber="03"
         suggestedInputSubfolder="01_Input/Excel"
         suggestedOutputSubfolder="03_Output/Excel"
-        onLoadValidatedData={(ds) => {
-          const pts = ds.validRecords.filter((r) => r.parsedEasting !== null && r.parsedNorthing !== null);
-          if (pts.length < 2) {
-            notify('warning', 'Insufficient Points', 'Need at least 2 validated points to form distance pairs.');
-            return;
-          }
-          const nextPairs: DistancePairRow[] = [];
-          for (let i = 0; i < pts.length - 1; i++) {
-            nextPairs.push({
-              id: `vp-${i}`,
-              fromId: pts[i].current.pointId || `P${i + 1}`,
-              e1: pts[i].parsedEasting!.toFixed(decimals),
-              n1: pts[i].parsedNorthing!.toFixed(decimals),
-              toId: pts[i + 1].current.pointId || `P${i + 2}`,
-              e2: pts[i + 1].parsedEasting!.toFixed(decimals),
-              n2: pts[i + 1].parsedNorthing!.toFixed(decimals),
-            });
-          }
-          setPairs(nextPairs);
-          setSelectedPairId(nextPairs[0].id);
-          notify('success', 'Loaded Validated Pairs', `Built ${nextPairs.length} consecutive coordinate pairs from Tool 13.`);
-        }}
       />
 
       <div className="flex-1 min-h-0 overflow-y-auto pr-1">
@@ -323,9 +369,8 @@ export const Tool03DistanceCalculator: React.FC = () => {
                 1. Single Point-Pair Horizontal Distance
               </div>
               <div className="p-3 space-y-2.5 text-xs">
-                <div className="bg-blue-50/80 border border-blue-200 rounded p-2 text-[11px] text-blue-950 font-mono flex items-center justify-between gap-2">
-                  <span>Formula: Distance = √(ΔE² + ΔN²)</span>
-                  <span className="text-[10px] font-bold text-blue-700">{autodeskStatus.drawingUnits}</span>
+                <div className="flex items-center justify-between text-[11px] text-slate-600">
+                  <span>Horizontal Distance ({autodeskStatus.drawingUnits})</span>
                 </div>
 
                 {cadPickPoints.length > 0 && (
@@ -487,21 +532,7 @@ export const Tool03DistanceCalculator: React.FC = () => {
                   )}
                 </div>
 
-                <div className="flex items-center justify-between gap-2 pt-1">
-                  <div className="flex items-center gap-1.5">
-                    <label className="text-[11px] font-semibold text-slate-700">Decimals:</label>
-                    <select
-                      value={decimals}
-                      onChange={(e) => setDecimals(parseInt(e.target.value, 10))}
-                      className="ess-input py-0.5 text-xs font-mono"
-                    >
-                      {[1, 2, 3, 4, 5, 6].map((d) => (
-                        <option key={d} value={d}>
-                          {d}
-                        </option>
-                      ))}
-                    </select>
-                  </div>
+                <div className="flex items-center justify-end gap-2 pt-1">
                   <button
                     type="button"
                     onClick={handleAddCurrentPairToTable}
@@ -510,21 +541,51 @@ export const Tool03DistanceCalculator: React.FC = () => {
                     <Plus className="w-3.5 h-3.5" /> Add Pair to Table
                   </button>
                 </div>
+
+                <div className="border-t border-slate-200 pt-2">
+                  <button
+                    type="button"
+                    onClick={() => setShowCalcDetails((v) => !v)}
+                    className="flex items-center gap-1 text-[11px] font-semibold text-blue-800 hover:underline"
+                  >
+                    {showCalcDetails ? <ChevronDown className="w-3.5 h-3.5" /> : <ChevronRight className="w-3.5 h-3.5" />}
+                    Calculation Details &amp; Options
+                  </button>
+                  {showCalcDetails && (
+                    <div className="mt-2 p-2.5 rounded bg-slate-50 border border-slate-200 space-y-2 text-[11px] text-slate-700">
+                      <div className="font-mono text-blue-950">Formula: Distance = √(ΔE² + ΔN²)</div>
+                      <div className="flex items-center justify-between">
+                        <span className="font-semibold">Decimals:</span>
+                        <select
+                          value={decimals}
+                          onChange={(e) => setDecimals(parseInt(e.target.value, 10))}
+                          className="ess-input py-0.5 text-xs font-mono"
+                        >
+                          {[1, 2, 3, 4, 5, 6].map((d) => (
+                            <option key={d} value={d}>
+                              {d}
+                            </option>
+                          ))}
+                        </select>
+                      </div>
+                      <p className="text-slate-600">
+                        Pull sequential points or From/To pairs from the Data Sheet, or paste directly from Excel.
+                      </p>
+                    </div>
+                  )}
+                </div>
               </div>
             </div>
 
-            {/* Import Box */}
+            {/* Direct Spreadsheet / Clipboard Data Source */}
             <div className="ess-panel">
-              <div className="ess-panel-header px-3 py-1.5 text-xs font-bold">2. Import / Input Data</div>
-              <div className="p-2.5 flex flex-wrap gap-2">
-                <input ref={fileInputRef} type="file" accept=".xlsx,.xls,.csv,.txt" onChange={handleImportFile} className="hidden" />
-                <button
-                  type="button"
-                  onClick={() => fileInputRef.current?.click()}
-                  className="ess-btn-blue flex-1 px-3 py-1.5 rounded text-xs font-semibold flex items-center justify-center gap-1.5"
-                >
-                  <FolderOpen className="w-3.5 h-3.5" /> Import Excel / CSV
-                </button>
+              <div className="ess-panel-header px-3 py-1.5 text-xs font-bold">2. Load or Paste Coordinate Pairs</div>
+              <div className="p-2.5">
+                <SpreadsheetDataConnector
+                  compact
+                  onLoadFromSheet={handleLoadFromSheet}
+                  onPasteMatrix={handlePastePairsMatrix}
+                />
               </div>
             </div>
           </div>
@@ -750,6 +811,14 @@ export const Tool03DistanceCalculator: React.FC = () => {
           >
             <FileSpreadsheet className="w-3.5 h-3.5" />
             Export to Excel
+          </button>
+          <button
+            type="button"
+            onClick={handleExportPdf}
+            className="ess-btn-blue px-3 py-2 rounded-md text-xs font-semibold flex items-center gap-1.5"
+          >
+            <FileDown className="w-3.5 h-3.5" />
+            Export PDF
           </button>
         </div>
 

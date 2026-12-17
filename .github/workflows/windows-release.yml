@@ -192,18 +192,35 @@ jobs:
           distribution: "temurin"
           java-version: "17"
 
-      - name: 5. Setup Android SDK
-        uses: android-actions/setup-android@v3
+      - name: 5. Setup Android SDK (API 35) & accept licenses
+        run: |
+          SDK_DIR="${ANDROID_HOME:-/usr/local/lib/android/sdk}"
+          if [ ! -d "${SDK_DIR}/cmdline-tools" ]; then
+            SDK_DIR="${RUNNER_TEMP}/android-sdk"
+            mkdir -p "${SDK_DIR}/cmdline-tools"
+            curl -sSL https://dl.google.com/android/repository/commandlinetools-linux-11076708_latest.zip -o "${RUNNER_TEMP}/cmdline-tools.zip"
+            unzip -q "${RUNNER_TEMP}/cmdline-tools.zip" -d "${SDK_DIR}/cmdline-tools"
+            mv "${SDK_DIR}/cmdline-tools/cmdline-tools" "${SDK_DIR}/cmdline-tools/latest"
+            rm -f "${RUNNER_TEMP}/cmdline-tools.zip"
+          fi
+          [ -w "${SDK_DIR}" ] || sudo chown -R "$(id -u):$(id -g)" "${SDK_DIR}"
+          CMDLINE_BIN="${SDK_DIR}/cmdline-tools/latest/bin"
+          if [ ! -x "${CMDLINE_BIN}/sdkmanager" ]; then
+            CMDLINE_BIN="$(dirname "$(find "${SDK_DIR}/cmdline-tools" -name sdkmanager -type f | head -n 1)")"
+          fi
+          echo "ANDROID_HOME=${SDK_DIR}" >> "$GITHUB_ENV"
+          echo "ANDROID_SDK_ROOT=${SDK_DIR}" >> "$GITHUB_ENV"
+          echo "${CMDLINE_BIN}" >> "$GITHUB_PATH"
+          echo "${SDK_DIR}/platform-tools" >> "$GITHUB_PATH"
+          yes | "${CMDLINE_BIN}/sdkmanager" --sdk_root="${SDK_DIR}" --licenses >/dev/null || true
+          "${CMDLINE_BIN}/sdkmanager" --sdk_root="${SDK_DIR}" "platform-tools" "platforms;android-35" "build-tools;35.0.0"
 
-      - name: 6. Install Android 35 platform & build-tools
-        run: sdkmanager "platform-tools" "platforms;android-35" "build-tools;35.0.0"
-
-      - name: 7. Setup Gradle 8.10.2
+      - name: 6. Setup Gradle 8.10.2
         uses: gradle/actions/setup-gradle@v4
         with:
           gradle-version: "8.10.2"
 
-      - name: 8. Build Debug APK, AAB & conditional Signed Release APK
+      - name: 7. Build Debug APK, AAB & conditional Signed Release APK
         working-directory: android
         env:
           ANDROID_KEYSTORE_BASE64: ${{ secrets.ANDROID_KEYSTORE_BASE64 }}
@@ -227,14 +244,14 @@ jobs:
             cp app/build/outputs/bundle/release/app-release.aab ../dist-android/EngineeringSurveySuite.aab
           fi
 
-      - name: 9. Clean temporary Android keystore
+      - name: 8. Clean temporary Android keystore
         if: always()
         run: rm -f "${RUNNER_TEMP}/release-keystore.jks"
 
-      - name: 10. Validate APKs & generate Android checksums
+      - name: 9. Validate APKs & generate Android checksums
         run: |
           BT_DIR="${ANDROID_HOME}/build-tools/35.0.0"
-          "${BT_DIR}/aapt2" dump badging dist-android/EngineeringSurveySuite.apk | head -n 10
+          "${BT_DIR}/aapt2" dump badging dist-android/EngineeringSurveySuite.apk | grep -E '^(package|sdkVersion|targetSdkVersion|application-label)'
           "${BT_DIR}/apksigner" verify --verbose dist-android/EngineeringSurveySuite.apk
           if [ -f "dist-android/EngineeringSurveySuite-release.apk" ]; then
             "${BT_DIR}/apksigner" verify --verbose dist-android/EngineeringSurveySuite-release.apk

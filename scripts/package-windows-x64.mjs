@@ -111,8 +111,8 @@ const buildInfoTxt = [
   `Desktop Host       : .NET 8 WPF + Microsoft Edge WebView2 (win-x64)`,
   `Web Core           : TypeScript + React 19 + Vite 8 + Tailwind CSS v4`,
   `Installer Engine   : Inno Setup 6 (installers/EngineeringSurveySuite.iss)`,
-  `Numbered Tools     : ${ver.toolCount} (Tool 01 through Tool 13)`,
-  `Excel Templates    : ${ver.templatesCount} built-in survey/CAD/level workbooks`,
+  `Numbered Tools     : ${ver.toolCount} (Tool 01 through Tool 10)`,
+  `Excel Templates    : ${ver.templatesCount} built-in survey/CAD/alignment workbooks`,
   `Supported OS       : ${(ver.supportedWindows || []).join(', ')}`,
   '',
   'Generated Artifacts & SHA-256 Checksums:',
@@ -137,8 +137,8 @@ const releaseNotes = `# Engineering Survey Suite v${ver.version} (${ver.releaseT
 - **Target Architecture:** Windows x64 (\`win-x64\`)
 
 ## Included Engineering Capabilities
-- **All 13 Numbered Tools (Tools 01–13):** Text Plotter, Polyline Creator, Distance Calculator, Coordinate Converter (WGS84 UTM ↔ Lat/Lon), KML/KMZ Converter, Chainage Generator, Line Dimensioning, Polyline-to-Excel, Custom Line Patterns, Layer-Wise Export, Auto Level Fly Levelling & Adjustment, Project Manager, and Survey Data Validator.
-- **Central Shared Engines:** Central Autodesk & Civil 3D Integration Manager, Central AutoLISP (.LSP) Engine, and Central Microsoft Excel OOXML Engine (.XLSX Studio with 17 templates & 21-point verification).
+- **All 10 Numbered Tools (Tools 01–10):** Text Plotter, Polyline Creator, Distance Calculator, Coordinate Converter (WGS84 UTM ↔ Lat/Lon), KML/KMZ Converter, Chainage Generator, Line Dimensioning, Polyline-to-Excel, Custom Line Patterns, and Layer-Wise Export.
+- **Central Shared Engines:** Central Autodesk & Civil 3D Integration Manager and Central Microsoft Excel OOXML Engine (.XLSX Studio with 11 templates & 21-point verification).
 
 ## Windows x64 Release Assets & SHA-256 Checksums
 ${artifactTable}

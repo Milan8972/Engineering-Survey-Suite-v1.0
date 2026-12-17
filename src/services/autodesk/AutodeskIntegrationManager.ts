@@ -327,7 +327,7 @@ class AutodeskIntegrationManagerClass {
         apiLayer: 'Workspace / Exchange',
         availableInWebWorkspace: true,
         requiresHostPlugin: false,
-        notes: 'Full layer grouping and vertex extraction across all 13 tools.',
+        notes: 'Full layer grouping and vertex extraction across all 10 tools.',
       },
       {
         feature: 'AutoCAD COM Document Dispatch (SendCommand / ActiveDocument)',

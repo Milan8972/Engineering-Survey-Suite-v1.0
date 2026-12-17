@@ -1,5 +1,5 @@
 import React, { useMemo, useRef, useState } from 'react';
-import { Crosshair, Grid3X3, Maximize2, Move, ZoomIn, ZoomOut } from 'lucide-react';
+import { Crosshair, Grid3X3, Magnet, Maximize2, Move, ZoomIn, ZoomOut } from 'lucide-react';
 import { CAD_COLOR_MAP, CadColorName, Point2D } from '../types/survey';
 
 export interface CadPreviewPoint {
@@ -62,6 +62,12 @@ interface CadCanvasProps {
   emptyMessage?: string;
   showNorthArrow?: boolean;
   showScaleBar?: boolean;
+  externalGrid?: boolean;
+  onToggleGrid?: () => void;
+  externalSnap?: boolean;
+  onToggleSnap?: () => void;
+  onSelectEntity?: (selection: { kind: 'polyline' | 'line' | 'point'; index: number }) => void;
+  selectedIndex?: { kind: 'polyline' | 'line' | 'point'; index: number } | null;
 }
 
 export const CadCanvas: React.FC<CadCanvasProps> = ({
@@ -75,19 +81,39 @@ export const CadCanvas: React.FC<CadCanvasProps> = ({
   emptyMessage = 'No geometry loaded. Enter or import coordinates to render CAD preview.',
   showNorthArrow = true,
   showScaleBar = true,
+  externalGrid,
+  onToggleGrid,
+  externalSnap,
+  onToggleSnap,
+  onSelectEntity,
+  selectedIndex = null,
 }) => {
   const svgRef = useRef<SVGSVGElement | null>(null);
   const [zoom, setZoom] = useState(1);
   const [pan, setPan] = useState({ x: 0, y: 0 });
   const [isDragging, setIsDragging] = useState(false);
   const [dragOrigin, setDragOrigin] = useState({ x: 0, y: 0 });
-  const [showGrid, setShowGrid] = useState(true);
+  const [localGrid, setLocalGrid] = useState(true);
+  const [localSnap, setLocalSnap] = useState(true);
   const [showCrosshair, setShowCrosshair] = useState(false);
   const [cursorWorld, setCursorWorld] = useState<{ x: number; y: number } | null>(null);
   const [cursorSvg, setCursorSvg] = useState<{ x: number; y: number } | null>(null);
 
-  const W = 640;
-  const H = 380;
+  const showGrid = externalGrid ?? localGrid;
+  const snapEnabled = externalSnap ?? localSnap;
+
+  const handleToggleGrid = () => {
+    if (onToggleGrid) onToggleGrid();
+    else setLocalGrid((g) => !g);
+  };
+
+  const handleToggleSnap = () => {
+    if (onToggleSnap) onToggleSnap();
+    else setLocalSnap((s) => !s);
+  };
+
+  const W = 680;
+  const H = 390;
   const PAD = 48;
 
   const bounds = useMemo(() => {
@@ -179,6 +205,12 @@ export const CadCanvas: React.FC<CadCanvasProps> = ({
     const baseY = (sy - H / 2 - pan.y) / zoom + H / 2;
     const wx = bounds.minX + (baseX - bounds.offsetX) / bounds.scale;
     const wy = bounds.minY + (H - baseY - bounds.offsetY) / bounds.scale;
+    if (snapEnabled) {
+      return {
+        x: Math.round(wx * 2) / 2,
+        y: Math.round(wy * 2) / 2,
+      };
+    }
     return { x: wx, y: wy };
   };
 
@@ -209,7 +241,6 @@ export const CadCanvas: React.FC<CadCanvasProps> = ({
     setZoom((z) => Math.min(12, Math.max(0.3, z * factor)));
   };
 
-  // Compute nice dynamic scale bar length in world units
   const scaleBar = useMemo(() => {
     if (!bounds) return null;
     const pxPerUnit = bounds.scale * zoom;
@@ -225,15 +256,15 @@ export const CadCanvas: React.FC<CadCanvasProps> = ({
   const colorHex = (c?: CadColorName) => (c ? CAD_COLOR_MAP[c]?.hex ?? '#facc15' : '#facc15');
 
   return (
-    <div className="ess-panel flex flex-col overflow-hidden">
-      <div className="ess-panel-header px-3 py-1.5 flex items-center justify-between gap-2">
-        <span className="text-xs font-bold tracking-wide truncate">{title}</span>
+    <div className="ess-panel flex flex-col overflow-hidden h-full">
+      <div className="ess-panel-header px-3 py-1.5 flex items-center justify-between gap-2 shrink-0">
+        <span className="text-xs font-semibold tracking-tight truncate">{title}</span>
         <div className="flex items-center gap-1 shrink-0">
           <button
             type="button"
             onClick={() => setZoom((z) => Math.min(12, z * 1.25))}
             title="Zoom In"
-            className="p-1 rounded bg-[#0c2d61] hover:bg-[#1a52a8] border border-blue-400/40 text-white"
+            className="p-1 rounded border border-[var(--cad-border)] bg-[var(--cad-card-alt)] hover:border-blue-500 text-[var(--cad-text)] transition-colors"
           >
             <ZoomIn className="w-3.5 h-3.5" />
           </button>
@@ -241,7 +272,7 @@ export const CadCanvas: React.FC<CadCanvasProps> = ({
             type="button"
             onClick={() => setZoom((z) => Math.max(0.3, z * 0.8))}
             title="Zoom Out"
-            className="p-1 rounded bg-[#0c2d61] hover:bg-[#1a52a8] border border-blue-400/40 text-white"
+            className="p-1 rounded border border-[var(--cad-border)] bg-[var(--cad-card-alt)] hover:border-blue-500 text-[var(--cad-text)] transition-colors"
           >
             <ZoomOut className="w-3.5 h-3.5" />
           </button>
@@ -249,26 +280,42 @@ export const CadCanvas: React.FC<CadCanvasProps> = ({
             type="button"
             onClick={handleFit}
             title="Zoom Extents (Fit)"
-            className="p-1 rounded bg-[#0c2d61] hover:bg-[#1a52a8] border border-blue-400/40 text-white"
+            className="p-1 rounded border border-[var(--cad-border)] bg-[var(--cad-card-alt)] hover:border-blue-500 text-[var(--cad-text)] transition-colors"
           >
             <Maximize2 className="w-3.5 h-3.5" />
           </button>
           <button
             type="button"
-            onClick={() => setShowGrid((g) => !g)}
+            onClick={handleToggleGrid}
             title="Toggle CAD Grid"
-            className={`p-1 rounded border text-white ${
-              showGrid ? 'bg-blue-600 border-blue-300' : 'bg-[#0c2d61] border-blue-400/40 hover:bg-[#1a52a8]'
+            className={`p-1 rounded border transition-colors ${
+              showGrid
+                ? 'bg-blue-600 border-blue-500 text-white'
+                : 'border-[var(--cad-border)] bg-[var(--cad-card-alt)] text-[var(--cad-text-secondary)] hover:border-blue-500'
             }`}
           >
             <Grid3X3 className="w-3.5 h-3.5" />
           </button>
           <button
             type="button"
+            onClick={handleToggleSnap}
+            title="Toggle Grid/Object Snap (0.5 m)"
+            className={`p-1 rounded border transition-colors ${
+              snapEnabled
+                ? 'bg-blue-600 border-blue-500 text-white'
+                : 'border-[var(--cad-border)] bg-[var(--cad-card-alt)] text-[var(--cad-text-secondary)] hover:border-blue-500'
+            }`}
+          >
+            <Magnet className="w-3.5 h-3.5" />
+          </button>
+          <button
+            type="button"
             onClick={() => setShowCrosshair((c) => !c)}
-            title="Toggle Crosshair"
-            className={`p-1 rounded border text-white ${
-              showCrosshair ? 'bg-blue-600 border-blue-300' : 'bg-[#0c2d61] border-blue-400/40 hover:bg-[#1a52a8]'
+            title="Toggle Full Crosshair"
+            className={`p-1 rounded border transition-colors ${
+              showCrosshair
+                ? 'bg-blue-600 border-blue-500 text-white'
+                : 'border-[var(--cad-border)] bg-[var(--cad-card-alt)] text-[var(--cad-text-secondary)] hover:border-blue-500'
             }`}
           >
             <Crosshair className="w-3.5 h-3.5" />
@@ -276,7 +323,7 @@ export const CadCanvas: React.FC<CadCanvasProps> = ({
         </div>
       </div>
 
-      <div className={`relative bg-[#07111f] select-none overflow-hidden ${heightClass}`}>
+      <div className={`relative bg-[#151A22] select-none overflow-hidden flex-1 min-h-0 ${heightClass}`}>
         {!bounds ? (
           <div className="absolute inset-0 flex flex-col items-center justify-center text-slate-400 px-6 text-center">
             <Move className="w-7 h-7 mb-2 text-blue-400/60" />
@@ -301,26 +348,44 @@ export const CadCanvas: React.FC<CadCanvasProps> = ({
           >
             <defs>
               <pattern id="cadSmallGrid" width="24" height="24" patternUnits="userSpaceOnUse">
-                <path d="M 24 0 L 0 0 0 24" fill="none" stroke="#132844" strokeWidth="0.65" />
+                <path d="M 24 0 L 0 0 0 24" fill="none" stroke="#1E2633" strokeWidth="0.65" />
               </pattern>
               <pattern id="cadBigGrid" width="96" height="96" patternUnits="userSpaceOnUse">
                 <rect width="96" height="96" fill="url(#cadSmallGrid)" />
-                <path d="M 96 0 L 0 0 0 96" fill="none" stroke="#1c3b63" strokeWidth="1" />
+                <path d="M 96 0 L 0 0 0 96" fill="none" stroke="#283344" strokeWidth="1" />
               </pattern>
             </defs>
 
-            {/* AutoCAD Model Space Background & Grid */}
-            <rect width={W} height={H} fill="#07111f" />
+            {/* Dark AutoCAD Model Space Viewport */}
+            <rect width={W} height={H} fill="#151A22" />
             {showGrid && <rect width={W} height={H} fill="url(#cadBigGrid)" />}
 
             {/* Polylines */}
             {polylines.map((pl, idx) => {
               if (pl.points.length < 2) return null;
               const screenPts = pl.points.map((p) => toScreen(p.x, p.y));
-              const d = screenPts.map((p, i) => `${i === 0 ? 'M' : 'L'} ${p.sx.toFixed(1)} ${p.sy.toFixed(1)}`).join(' ') + (pl.closed ? ' Z' : '');
+              const d =
+                screenPts.map((p, i) => `${i === 0 ? 'M' : 'L'} ${p.sx.toFixed(1)} ${p.sy.toFixed(1)}`).join(' ') +
+                (pl.closed ? ' Z' : '');
               const col = colorHex(pl.color);
+              const isSelected = selectedIndex?.kind === 'polyline' && selectedIndex.index === idx;
               return (
-                <g key={`pl-${idx}`}>
+                <g
+                  key={`pl-${idx}`}
+                  onClick={onSelectEntity ? () => onSelectEntity({ kind: 'polyline', index: idx }) : undefined}
+                  className={onSelectEntity ? 'cursor-pointer' : undefined}
+                >
+                  {isSelected && (
+                    <path
+                      d={d}
+                      fill="none"
+                      stroke="#3B82F6"
+                      strokeOpacity={0.45}
+                      strokeWidth={(pl.strokeWidth ?? 2) + 5}
+                      strokeLinejoin="round"
+                      strokeLinecap="round"
+                    />
+                  )}
                   <path
                     d={d}
                     fill={pl.closed && pl.fillOpacity ? col : 'none'}
@@ -366,9 +431,25 @@ export const CadCanvas: React.FC<CadCanvasProps> = ({
               let angle = (Math.atan2(dy, dx) * 180) / Math.PI;
               if (angle > 90) angle -= 180;
               if (angle < -90) angle += 180;
+              const isSelected = selectedIndex?.kind === 'line' && selectedIndex.index === idx;
 
               return (
-                <g key={`ln-${idx}`}>
+                <g
+                  key={`ln-${idx}`}
+                  onClick={onSelectEntity ? () => onSelectEntity({ kind: 'line', index: idx }) : undefined}
+                  className={onSelectEntity ? 'cursor-pointer' : undefined}
+                >
+                  {isSelected && (
+                    <line
+                      x1={p1.sx}
+                      y1={p1.sy}
+                      x2={p2.sx}
+                      y2={p2.sy}
+                      stroke="#3B82F6"
+                      strokeOpacity={0.45}
+                      strokeWidth={(ln.strokeWidth ?? 1.8) + 5}
+                    />
+                  )}
                   <line
                     x1={p1.sx}
                     y1={p1.sy}
@@ -424,8 +505,14 @@ export const CadCanvas: React.FC<CadCanvasProps> = ({
               const sp = toScreen(pt.x, pt.y);
               const col = colorHex(pt.color);
               const r = pt.radiusPx ?? 3.2;
+              const isSelected = selectedIndex?.kind === 'point' && selectedIndex.index === idx;
               return (
-                <g key={`pt-${idx}`}>
+                <g
+                  key={`pt-${idx}`}
+                  onClick={onSelectEntity ? () => onSelectEntity({ kind: 'point', index: idx }) : undefined}
+                  className={onSelectEntity ? 'cursor-pointer' : undefined}
+                >
+                  {isSelected && <circle cx={sp.sx} cy={sp.sy} r={r + 5} fill="none" stroke="#3B82F6" strokeWidth={1.6} />}
                   {pt.marker === 'cross' ? (
                     <g stroke={col} strokeWidth={1.4}>
                       <line x1={sp.sx - 4} y1={sp.sy} x2={sp.sx + 4} y2={sp.sy} />
@@ -434,7 +521,7 @@ export const CadCanvas: React.FC<CadCanvasProps> = ({
                   ) : pt.marker === 'circle' ? (
                     <circle cx={sp.sx} cy={sp.sy} r={r} fill="none" stroke={col} strokeWidth={1.6} />
                   ) : pt.marker !== 'none' ? (
-                    <circle cx={sp.sx} cy={sp.sy} r={r} fill={col} stroke="#07111f" strokeWidth={1} />
+                    <circle cx={sp.sx} cy={sp.sy} r={r} fill={col} stroke="#151A22" strokeWidth={1} />
                   ) : null}
 
                   {pt.label && (
@@ -505,7 +592,7 @@ export const CadCanvas: React.FC<CadCanvasProps> = ({
             <g transform={`translate(${W - 44}, ${H - 22})`} pointerEvents="none" stroke="#94a3b8" strokeWidth="1.3">
               <line x1="0" y1="0" x2="26" y2="0" />
               <line x1="0" y1="0" x2="0" y2="-26" />
-              <rect x="-3" y="-3" width="6" height="6" fill="#07111f" />
+              <rect x="-3" y="-3" width="6" height="6" fill="#151A22" />
               <text x="30" y="3" fill="#94a3b8" fontSize="10" stroke="none">
                 X
               </text>
@@ -541,8 +628,8 @@ export const CadCanvas: React.FC<CadCanvasProps> = ({
 
         {/* Live Cursor Coordinate Readout */}
         {cursorWorld && (
-          <div className="absolute bottom-1.5 left-1/2 -translate-x-1/2 px-2.5 py-0.5 rounded bg-[#07162b]/90 border border-blue-500/40 text-[11px] font-mono text-sky-200 pointer-events-none whitespace-nowrap">
-            E: {cursorWorld.x.toFixed(3)} &nbsp;|&nbsp; N: {cursorWorld.y.toFixed(3)} &nbsp;|&nbsp; Zoom: {(zoom * 100).toFixed(0)}%
+          <div className="absolute bottom-2 left-1/2 -translate-x-1/2 px-2.5 py-0.5 rounded bg-[#20252D]/90 border border-[#414B59] text-[11px] font-mono text-[#F1F5F9] pointer-events-none whitespace-nowrap tabular-nums">
+            E: {cursorWorld.x.toFixed(3)} &nbsp;|&nbsp; N: {cursorWorld.y.toFixed(3)} &nbsp;|&nbsp; Snap: {snapEnabled ? 'ON' : 'OFF'} &nbsp;|&nbsp; Zoom: {(zoom * 100).toFixed(0)}%
           </div>
         )}
       </div>

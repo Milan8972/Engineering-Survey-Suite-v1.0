@@ -1,5 +1,4 @@
-import React, { useEffect, useMemo, useRef, useState } from 'react';
-import { AnimatePresence, motion } from 'motion/react';
+import React, { useEffect, useMemo, useState } from 'react';
 import {
   AlertTriangle,
   ArrowDownAZ,
@@ -9,13 +8,15 @@ import {
   CheckCircle2,
   ClipboardCopy,
   ClipboardPaste,
+  Columns3,
   Download,
+  Eraser,
   FilePlus2,
   FileSpreadsheet,
-  FolderOpen,
+  FileText,
+  FolderKanban,
   Link2,
   Lock,
-  Play,
   Plus,
   Printer,
   Redo2,
@@ -23,15 +24,19 @@ import {
   Save,
   Scissors,
   Search,
+  Send,
   ShieldCheck,
   Table2,
+  Trash2,
   Undo2,
-  Upload,
+  X,
 } from 'lucide-react';
 import { useSuite } from '../../context/SuiteContext';
 import {
+  applyWorkflowPresetColumns,
   cellKey,
   colIndexToLetters,
+  createCleanSurveyWorkbook,
   ENGINEERING_EXCEL_TEMPLATES,
   ExcelCellFormattingService,
   ExcelChartService,
@@ -40,7 +45,6 @@ import {
   ExcelExportService,
   ExcelFilterService,
   ExcelHyperlinkService,
-  ExcelImportService,
   ExcelIntegrationManager,
   ExcelNamedRangeService,
   ExcelPerformanceService,
@@ -48,29 +52,45 @@ import {
   ExcelPrintService,
   ExcelProtectionService,
   ExcelTableService,
-  ExcelVerificationService,
   ExcelWorkbookService,
   ExcelWorksheetService,
+  formatMatrixAsTsv,
+  parseTabularClipboardText,
   SUPPORTED_EXCEL_FUNCTIONS,
+  SURVEY_WORKFLOW_PRESETS,
+  SurveySheetBridge,
+  SurveyWorkflowPreset,
   toA1Ref,
+  validateSurveyWorksheet,
 } from '../../services/excel';
-import { ExcelVerificationSuiteResult } from '../../services/excel/ExcelVerificationService';
 import {
   ConditionalRuleType,
   ExcelChartType,
-  ExcelImportOptions,
-  ExcelImportResult,
   ExcelWorkbookModel,
   ValidationRuleType,
 } from '../../services/excel/types';
+import { nextCadHandle } from '../../services/cadService';
+import { triggerFileDownload } from '../../services/excelService';
+import { exportTableToPdf } from '../../services/pdfExportService';
 import { ExcelChartRenderer } from './ExcelChartRenderer';
 import { VirtualizedExcelGrid } from './VirtualizedExcelGrid';
 
-type StudioTab = 'grid' | 'rules' | 'charts' | 'print' | 'templates' | 'large-qa';
+type StudioTab = 'grid' | 'rules' | 'charts' | 'print' | 'templates';
 
 export const ExcelWorkspaceView: React.FC = () => {
-  const { activeProject, registerProjectFile, notify, requestConfirm, addReport, navigate } = useSuite();
-  const fileInputRef = useRef<HTMLInputElement | null>(null);
+  const {
+    activeProject,
+    registerProjectFile,
+    notify,
+    requestConfirm,
+    addReport,
+    navigate,
+    addCadEntities,
+    upsertCivil3dCogoPoints,
+    startOperation,
+    updateOperation,
+    finishOperation,
+  } = useSuite();
 
   const [workbooks, setWorkbooks] = useState<ExcelWorkbookModel[]>(() => ExcelIntegrationManager.getOpenWorkbooks());
   const [wb, setWb] = useState<ExcelWorkbookModel>(() => ExcelIntegrationManager.getActiveWorkbook());
@@ -114,11 +134,24 @@ export const ExcelWorkspaceView: React.FC = () => {
   );
 
   const [studioTab, setStudioTab] = useState<StudioTab>('grid');
-  const [activeCell, setActiveCell] = useState<{ row: number; col: number }>({ row: 0, col: 0 });
-  const [selectionEnd, setSelectionEnd] = useState<{ row: number; col: number }>({ row: 0, col: 0 });
+  const [activeCell, setActiveCell] = useState<{ row: number; col: number }>({ row: 1, col: 0 });
+  const [selectionEnd, setSelectionEnd] = useState<{ row: number; col: number }>({ row: 1, col: 0 });
   const [formulaInput, setFormulaInput] = useState<string>('');
   const [filterQuery, setFilterQuery] = useState<string>('');
+  const [errorsOnlyFilter, setErrorsOnlyFilter] = useState<boolean>(false);
+  const [scrollToRow, setScrollToRow] = useState<number | null>(null);
   const [clipboard, setClipboard] = useState<string[][] | null>(null);
+
+  // Paste from Excel modal
+  const [showPasteModal, setShowPasteModal] = useState(false);
+  const [pasteModalText, setPasteModalText] = useState('');
+  const [pasteReplaceMode, setPasteReplaceMode] = useState<'append' | 'replace' | 'atCell'>('atCell');
+  const [selectedPreset, setSelectedPreset] = useState<SurveyWorkflowPreset['id']>('standard');
+
+  // Column customization modal / bar
+  const [showColumnBar, setShowColumnBar] = useState(false);
+  const [newColTitle, setNewColTitle] = useState('Code');
+  const [renameColTitle, setRenameColTitle] = useState('');
 
   // Find / Replace & Sheet rename state
   const [findText, setFindText] = useState('');
@@ -129,10 +162,33 @@ export const ExcelWorkspaceView: React.FC = () => {
   const [showSaveAsBar, setShowSaveAsBar] = useState(false);
   const [saveAsName, setSaveAsName] = useState('');
 
-  // Sync formula bar with selected cell
+  const [splitThreshold, setSplitThreshold] = useState(25000);
+
+  // Rule builders state
+  const [cfSqref, setCfSqref] = useState('D2:D50');
+  const [cfType, setCfType] = useState<ConditionalRuleType>('greaterThan');
+  const [cfVal1, setCfVal1] = useState('25.0');
+  const [cfColor, setCfColor] = useState('#DCFCE7');
+
+  const [dvSqref, setDvSqref] = useState('E2:E50');
+  const [dvType, setDvType] = useState<ValidationRuleType>('list');
+  const [dvVal1, setDvVal1] = useState('Valid,Warning,Error');
+
+  const [nrName, setNrName] = useState('Survey_Elevations');
+  const [nrRef, setNrRef] = useState('$D$2:$D$50');
+  const [hlCell, setHlCell] = useState('A1');
+  const [hlTarget, setHlTarget] = useState('https://epsg.io/32645');
+
+  const [chartTitle, setChartTitle] = useState('Station Profile Comparison');
+  const [chartType, setChartType] = useState<ExcelChartType>('column');
+  const [chartCatRange, setChartCatRange] = useState('A2:A20');
+  const [chartValRange, setChartValRange] = useState('D2:D20');
+
   useEffect(() => {
     const cell = activeSheet.cells[cellKey(activeCell.row, activeCell.col)];
     setFormulaInput(cell?.formula || cell?.rawInput || '');
+    const hdr = activeSheet.cells[cellKey(0, activeCell.col)]?.value;
+    setRenameColTitle(hdr !== null && hdr !== undefined ? String(hdr) : '');
   }, [activeCell, activeSheet]);
 
   const selectionRefString = useMemo(() => {
@@ -147,38 +203,10 @@ export const ExcelWorkspaceView: React.FC = () => {
 
   const activeCellModel = activeSheet.cells[cellKey(activeCell.row, activeCell.col)];
 
-  // Import/Export/Performance & QA state
-  const [importDelim, setImportDelim] = useState<ExcelImportOptions['delimiter']>(',');
-  const [importHeaderRow, setImportHeaderRow] = useState(1);
-  const [importStartRow, setImportStartRow] = useState(2);
-  const [lastImportStats, setLastImportStats] = useState<ExcelImportResult | null>(null);
-  const [perfProgress, setPerfProgress] = useState<{ pct: number; msg: string } | null>(null);
-  const abortCtrlRef = useRef<AbortController | null>(null);
-  const [splitThreshold, setSplitThreshold] = useState(25000);
-  const [qaResult, setQaResult] = useState<ExcelVerificationSuiteResult | null>(null);
-  const [qaRunning, setQaRunning] = useState(false);
+  const sheetMatrix = useMemo(() => ExcelWorkbookService.extractSheetMatrix(activeSheet, 50000), [activeSheet]);
+  const surveyValidation = useMemo(() => validateSurveyWorksheet(activeSheet), [activeSheet]);
+  const errorRowsSet = useMemo(() => new Set(surveyValidation.errorRowIndices), [surveyValidation.errorRowIndices]);
 
-  // Rule builders state
-  const [cfSqref, setCfSqref] = useState('D2:D50');
-  const [cfType, setCfType] = useState<ConditionalRuleType>('greaterThan');
-  const [cfVal1, setCfVal1] = useState('52.5');
-  const [cfColor, setCfColor] = useState('#DCFCE7');
-
-  const [dvSqref, setDvSqref] = useState('E2:E50');
-  const [dvType, setDvType] = useState<ValidationRuleType>('list');
-  const [dvVal1, setDvVal1] = useState('Valid,Warning,Error');
-
-  const [nrName, setNrName] = useState('Survey_Elevations');
-  const [nrRef, setNrRef] = useState('$D$2:$D$20');
-  const [hlCell, setHlCell] = useState('A1');
-  const [hlTarget, setHlTarget] = useState('https://epsg.io/32645');
-
-  const [chartTitle, setChartTitle] = useState('Station Profile Comparison');
-  const [chartType, setChartType] = useState<ExcelChartType>('column');
-  const [chartCatRange, setChartCatRange] = useState('A2:A10');
-  const [chartValRange, setChartValRange] = useState('D2:D10');
-
-  const sheetMatrix = useMemo(() => ExcelWorkbookService.extractSheetMatrix(activeSheet, 1500), [activeSheet]);
   const [pivotGroupCol, setPivotGroupCol] = useState<string>('');
   const [pivotValCol, setPivotValCol] = useState<string>('');
 
@@ -199,7 +227,6 @@ export const ExcelWorkspaceView: React.FC = () => {
     return ExcelPivotDataService.buildSummaryByGroup(activeSheet, pivotGroupCol, pivotValCol ? [pivotValCol] : []);
   }, [activeSheet, pivotGroupCol, pivotValCol, sheetMatrix.rows.length]);
 
-  // Handlers
   const handleCommitCell = (row: number, col: number, rawInput: string) => {
     const protCheck = ExcelProtectionService.canEditCell(wb, activeSheet, row, col);
     if (!protCheck.allowed) {
@@ -217,52 +244,6 @@ export const ExcelWorkspaceView: React.FC = () => {
     commitWb(next);
   };
 
-  const handleSaveWorkbook = async (askOverwrite = true) => {
-    const runSave = async () => {
-      const savedWb: ExcelWorkbookModel = {
-        ...wb,
-        dirty: false,
-        lastSavedAt: new Date().toLocaleTimeString(),
-      };
-      ExcelIntegrationManager.updateActiveWorkbook(savedWb);
-      await ExcelExportService.downloadWorkbook(savedWb);
-      registerProjectFile({
-        fileName: savedWb.fileName,
-        folderPath: '03_Output/Excel',
-        sizeBytes: Object.keys(activeSheet.cells).length * 48 + 4096,
-        sourceTool: 'Central Excel Engine',
-        note: `Saved formatted .xlsx workbook (${savedWb.sheets.length} sheet(s)).`,
-      });
-      addReport({
-        toolId: 'suite',
-        toolName: 'Central Microsoft Excel Engine',
-        title: `Exported Formatted Workbook "${savedWb.fileName}"`,
-        summary: `${savedWb.sheets.length} sheet(s) | Named Ranges: ${savedWb.namedRanges.length} | Charts: ${savedWb.sheets.reduce((a, s) => a + s.charts.length, 0)}`,
-        recordCount: sheetMatrix.rows.length,
-        status: 'Success',
-        details: [
-          `Generated real OOXML .xlsx with styles, formulas, CF, Data Validation, Excel Tables & Print Setup.`,
-        ],
-        outputFile: savedWb.fileName,
-      });
-      notify('success', 'Excel Workbook Saved', `Downloaded OOXML workbook "${savedWb.fileName}".`);
-    };
-
-    if (askOverwrite && wb.lastSavedAt) {
-      requestConfirm({
-        title: `Overwrite / Export "${wb.fileName}"?`,
-        message: `This workbook was previously saved at ${wb.lastSavedAt}. Export updated .xlsx package and record version in Project "${activeProject.projectId}"?`,
-        confirmLabel: 'Save & Export .XLSX',
-        variant: 'primary',
-        onConfirm: () => {
-          void runSave();
-        },
-      });
-    } else {
-      await runSave();
-    }
-  };
-
   const handleCopyRange = (cut = false) => {
     const r1 = Math.min(activeCell.row, selectionEnd.row);
     const c1 = Math.min(activeCell.col, selectionEnd.col);
@@ -278,28 +259,105 @@ export const ExcelWorkspaceView: React.FC = () => {
       mat.push(rowArr);
     }
     setClipboard(mat);
-    if (cut) {
-      let next = wb;
-      for (let r = r1; r <= r2; r++) {
-        for (let c = c1; c <= c2; c++) {
-          next = ExcelWorkbookService.setCellInput(next, activeSheet.id, r, c, '');
-        }
+    const tsv = formatMatrixAsTsv(mat);
+    try {
+      if (navigator.clipboard && typeof navigator.clipboard.writeText === 'function') {
+        void navigator.clipboard.writeText(tsv);
       }
-      commitWb(next);
+    } catch {
+      // internal clipboard remains active
     }
-    notify('info', cut ? 'Cut Range' : 'Copied Range', `Stored ${(r2 - r1 + 1) * (c2 - c1 + 1)} cell(s) in clipboard.`);
+    if (cut) {
+      const cleared = ExcelWorkbookService.clearRange(wb, activeSheet.id, r1, c1, r2, c2);
+      commitWb(cleared);
+    }
+    notify('info', cut ? 'Cut Range' : 'Copied Range', `Copied ${(r2 - r1 + 1) * (c2 - c1 + 1)} cell(s) (Excel TSV compatible).`);
   };
 
-  const handlePasteRange = () => {
-    if (!clipboard || clipboard.length === 0) return;
-    let next = wb;
-    clipboard.forEach((rArr, dr) => {
-      rArr.forEach((val, dc) => {
-        next = ExcelWorkbookService.setCellInput(next, activeSheet.id, activeCell.row + dr, activeCell.col + dc, val);
+  const applyTabularPaste = (rawText: string, mode: 'atCell' | 'append' | 'replace' = 'atCell') => {
+    const parsed = parseTabularClipboardText(rawText);
+    if (parsed.rows.length === 0) {
+      notify('warning', 'Nothing Pasted', 'Clipboard did not contain valid tabular data.');
+      return;
+    }
+
+    const runPaste = () => {
+      if (mode === 'append' || mode === 'replace') {
+        const prevSnap = wb;
+        const summary = SurveySheetBridge.pasteTabularTextIntoActiveSheet(rawText, {
+          replaceExistingRows: mode === 'replace',
+        });
+        setUndoStack((prev) => [...prev.slice(-24), prevSnap]);
+        setRedoStack([]);
+        notify(
+          'success',
+          'Pasted Survey Table',
+          `${mode === 'replace' ? 'Replaced sheet with' : 'Appended'} ${summary.rowCount.toLocaleString()} row(s) × ${summary.columnCount} column(s).`
+        );
+        return;
+      }
+
+      // Paste starting at activeCell (or row 0 if activeCell.row === 0 && parsed.hasHeaderRow)
+      const targetStartRow = parsed.hasHeaderRow && activeCell.row <= 1 ? 0 : activeCell.row;
+      const targetStartCol = parsed.hasHeaderRow && activeCell.row <= 1 ? 0 : activeCell.col;
+      const next = ExcelWorkbookService.setCellBlock(wb, activeSheet.id, targetStartRow, targetStartCol, parsed.rows);
+      commitWb(next);
+      setSelectionEnd({
+        row: targetStartRow + parsed.rows.length - 1,
+        col: targetStartCol + parsed.columnCount - 1,
       });
-    });
-    commitWb(next);
-    notify('success', 'Pasted Cells', `Pasted ${clipboard.length}x${clipboard[0].length} block at ${toA1Ref(activeCell.row, activeCell.col)}.`);
+      notify(
+        'success',
+        'Pasted Spreadsheet Data',
+        `Pasted ${parsed.rows.length.toLocaleString()} row(s) × ${parsed.columnCount} column(s) at ${toA1Ref(targetStartRow, targetStartCol)}.`
+      );
+    };
+
+    if (parsed.rows.length >= 3000) {
+      startOperation({
+        title: `Pasting ${parsed.rows.length.toLocaleString()} Survey Rows`,
+        stage: 'Populate Virtualized Grid',
+        totalRecords: parsed.rows.length,
+        statusDetail: `Writing ${parsed.rows.length.toLocaleString()} rows × ${parsed.columnCount} columns...`,
+        cancellable: false,
+      });
+      setTimeout(() => {
+        runPaste();
+        updateOperation({ pct: 100, processedRecords: parsed.rows.length, totalRecords: parsed.rows.length });
+        finishOperation();
+      }, 20);
+    } else {
+      runPaste();
+    }
+  };
+
+  const handlePasteFromClipboardButton = async () => {
+    try {
+      if (navigator.clipboard && typeof navigator.clipboard.readText === 'function') {
+        const text = await navigator.clipboard.readText();
+        if (text && text.trim()) {
+          applyTabularPaste(text, 'atCell');
+          return;
+        }
+      }
+    } catch {
+      // fallback to Paste dialog or internal clipboard
+    }
+    if (clipboard && clipboard.length > 0) {
+      const next = ExcelWorkbookService.setCellBlock(wb, activeSheet.id, activeCell.row, activeCell.col, clipboard);
+      commitWb(next);
+      notify('success', 'Pasted Cells', `Pasted ${clipboard.length}×${clipboard[0].length} block at ${toA1Ref(activeCell.row, activeCell.col)}.`);
+      return;
+    }
+    setShowPasteModal(true);
+  };
+
+  const handleClearSelection = () => {
+    const r1 = Math.min(activeCell.row, selectionEnd.row);
+    const c1 = Math.min(activeCell.col, selectionEnd.col);
+    const r2 = Math.max(activeCell.row, selectionEnd.row);
+    const c2 = Math.max(activeCell.col, selectionEnd.col);
+    commitWb(ExcelWorkbookService.clearRange(wb, activeSheet.id, r1, c1, r2, c2));
   };
 
   const handleFindReplace = () => {
@@ -327,7 +385,7 @@ export const ExcelWorkspaceView: React.FC = () => {
   };
 
   const handleInsertRowAbove = () => {
-    const insertAt = activeCell.row;
+    const insertAt = Math.max(1, activeCell.row);
     const nextSheets = wb.sheets.map((s) => {
       if (s.id !== activeSheet.id) return s;
       const shifted: typeof s.cells = {};
@@ -342,8 +400,8 @@ export const ExcelWorkspaceView: React.FC = () => {
   };
 
   const handleDeleteSelectedRows = () => {
-    const rMin = Math.min(activeCell.row, selectionEnd.row);
-    const rMax = Math.max(activeCell.row, selectionEnd.row);
+    const rMin = Math.max(1, Math.min(activeCell.row, selectionEnd.row));
+    const rMax = Math.max(1, Math.max(activeCell.row, selectionEnd.row));
     const span = rMax - rMin + 1;
     const nextSheets = wb.sheets.map((s) => {
       if (s.id !== activeSheet.id) return s;
@@ -353,121 +411,242 @@ export const ExcelWorkspaceView: React.FC = () => {
         if (r >= rMin && r <= rMax) continue;
         shifted[cellKey(r > rMax ? r - span : r, c)] = cell;
       }
-      return { ...s, cells: shifted };
+      return { ...s, rowCount: Math.max(50, s.rowCount - span), cells: shifted };
     });
     commitWb(ExcelWorkbookService.recalculateAll({ ...wb, dirty: true, sheets: nextSheets }));
-    notify('warning', 'Rows Deleted', `Removed ${span} row(s) cleanly.`);
+    notify('warning', 'Rows Deleted', `Removed ${span} data row(s) cleanly (header row 1 preserved).`);
   };
 
-  const handleFileUpload = async (e: React.ChangeEvent<HTMLInputElement>) => {
-    const file = e.target.files?.[0];
-    e.target.value = '';
-    if (!file) return;
-    abortCtrlRef.current = new AbortController();
-    try {
-      const res = await ExcelImportService.parseFile(file, {
-        delimiter: importDelim,
-        headerRowIndex: importHeaderRow,
-        dataStartRowIndex: importStartRow,
-        detectDuplicates: true,
-        onProgress: (pct, msg) => setPerfProgress({ pct, msg }),
-        abortSignal: abortCtrlRef.current.signal,
+  const handleSaveWorkbook = async (askOverwrite = true) => {
+    const runSave = async () => {
+      const savedWb: ExcelWorkbookModel = {
+        ...wb,
+        dirty: false,
+        lastSavedAt: new Date().toLocaleTimeString(),
+      };
+      ExcelIntegrationManager.updateActiveWorkbook(savedWb);
+      await ExcelExportService.downloadWorkbook(savedWb);
+      registerProjectFile({
+        fileName: savedWb.fileName,
+        folderPath: '03_Output/Excel',
+        sizeBytes: Object.keys(activeSheet.cells).length * 48 + 4096,
+        sourceTool: 'Integrated Survey Data Sheet',
+        note: `Exported .xlsx workbook (${savedWb.sheets.length} sheet(s), ${sheetMatrix.rows.length} rows).`,
       });
-      setLastImportStats(res);
-      ExcelIntegrationManager.addAndActivateWorkbook(res.workbook);
-      setPerfProgress(null);
-      notify(
-        'success',
-        'Excel/CSV Imported',
-        `Loaded ${res.totalRowsImported.toLocaleString()} rows across ${res.sheetNames.length} worksheet(s) in ${res.durationMs} ms.`
-      );
-    } catch (err) {
-      setPerfProgress(null);
-      notify('error', 'Import Error', err instanceof Error ? err.message : 'Unable to read workbook.');
+      addReport({
+        toolId: 'suite',
+        toolName: 'Integrated Survey Data Sheet',
+        title: `Exported Workbook "${savedWb.fileName}" (.XLSX)`,
+        summary: `${sheetMatrix.rows.length} data rows across ${sheetMatrix.headers.length} columns | Charts: ${savedWb.sheets.reduce((a, s) => a + s.charts.length, 0)}`,
+        recordCount: sheetMatrix.rows.length,
+        status: 'Success',
+        details: [`Exported formatted .xlsx workbook with styles, formulas, validation rules & print setup.`],
+        outputFile: savedWb.fileName,
+      });
+      notify('success', 'Exported .XLSX', `Downloaded "${savedWb.fileName}" (${sheetMatrix.rows.length} rows).`);
+    };
+
+    if (askOverwrite && wb.lastSavedAt) {
+      requestConfirm({
+        title: `Export Updated "${wb.fileName}"?`,
+        message: `Previously exported at ${wb.lastSavedAt}. Download updated .xlsx file and update "${activeProject.projectName}"?`,
+        confirmLabel: 'Export .XLSX',
+        variant: 'primary',
+        onConfirm: () => {
+          void runSave();
+        },
+      });
+    } else {
+      await runSave();
     }
   };
 
-  const handleGenerateLargeStressTest = async (rowCountTarget: number) => {
-    abortCtrlRef.current = new AbortController();
-    try {
-      setPerfProgress({ pct: 10, msg: `Generating ${rowCountTarget.toLocaleString()} synthetic survey records...` });
-      const lines = ['PointID,Easting,Northing,Elevation,Code,Layer'];
-      for (let i = 1; i <= rowCountTarget; i++) {
-        lines.push(
-          `PT-${i},${(567000 + i * 0.45).toFixed(3)},${(2468000 + i * 0.32).toFixed(3)},${(50 + (i % 120) * 0.08).toFixed(3)},SURV,SURVEY_PTS`
-        );
-      }
-      const csvFile = new File([lines.join('\n')], `Survey_${rowCountTarget}_Rows.csv`, { type: 'text/csv' });
-      const res = await ExcelImportService.parseFile(csvFile, {
-        detectDuplicates: false,
-        onProgress: (pct, msg) => setPerfProgress({ pct, msg }),
-        abortSignal: abortCtrlRef.current.signal,
-      });
-      setLastImportStats(res);
-      ExcelIntegrationManager.addAndActivateWorkbook(res.workbook);
-      setPerfProgress(null);
-      setStudioTab('grid');
-      notify('success', 'Virtualized Grid Benchmark Ready', `Loaded ${res.totalRowsImported.toLocaleString()} rows into virtualized grid in ${res.durationMs} ms.`);
-    } catch (err) {
-      setPerfProgress(null);
-      notify('warning', 'Stress Test Stopped', err instanceof Error ? err.message : 'Cancelled.');
-    }
+  const handleExportCsv = () => {
+    const blob = ExcelExportService.exportSheetToCsvBlob(activeSheet, ',');
+    const outName = `${wb.fileName.replace(/\.xlsx$/i, '')}_${activeSheet.name}.csv`;
+    triggerFileDownload(blob, outName);
+    registerProjectFile({
+      fileName: outName,
+      folderPath: '03_Output/CSV',
+      sizeBytes: blob.size,
+      sourceTool: 'Integrated Survey Data Sheet',
+      note: `Exported CSV (${sheetMatrix.rows.length} rows).`,
+    });
+    notify('success', 'Exported .CSV', `Downloaded "${outName}".`);
+  };
+
+  const handleExportPdf = () => {
+    const outName = exportTableToPdf({
+      fileName: `${wb.fileName.replace(/\.xlsx$/i, '')}_${activeSheet.name}.pdf`,
+      title: `Engineering Survey Data Sheet — ${activeSheet.name}`,
+      subtitle: `${sheetMatrix.rows.length} Record(s) | ${sheetMatrix.headers.length} Column(s)`,
+      projectLabel: activeProject.projectName,
+      headers: sheetMatrix.headers,
+      rows: sheetMatrix.rows,
+    });
+    registerProjectFile({
+      fileName: outName,
+      folderPath: '03_Output/Reports',
+      sizeBytes: Math.max(4096, sheetMatrix.rows.length * 64),
+      sourceTool: 'Integrated Survey Data Sheet',
+      note: `Exported PDF report (${sheetMatrix.rows.length} rows).`,
+    });
+    notify('success', 'Exported .PDF', `Downloaded "${outName}".`);
   };
 
   const handleLargeSplitExport = async () => {
-    abortCtrlRef.current = new AbortController();
+    const { headers, rows } = ExcelWorkbookService.extractSheetMatrix(activeSheet);
+    const signal = startOperation({
+      title: `Multi-Sheet Split Export (${rows.length.toLocaleString()} rows)`,
+      stage: 'Format Worksheet Chunks',
+      phaseLabel: 'Formatting & Packaging Workbook',
+      stages: [
+        { id: 'format', label: 'Format Worksheet Chunks' },
+        { id: 'zip', label: 'Compress Workbook Package' },
+      ],
+      totalRecords: rows.length,
+      statusDetail: `Splitting ${rows.length.toLocaleString()} rows (${splitThreshold.toLocaleString()} rows/sheet)...`,
+      cancellable: true,
+    });
     try {
-      const { headers, rows } = ExcelWorkbookService.extractSheetMatrix(activeSheet);
       const artifacts = await ExcelPerformanceService.runLargeDatasetExport(headers, rows, {
         fileName: wb.fileName,
         maxRowsPerSheet: splitThreshold,
-        onProgress: (pct, msg) => setPerfProgress({ pct, msg }),
-        abortSignal: abortCtrlRef.current.signal,
+        onProgress: (pct, msg, metrics) => {
+          const isZipStage = pct >= 80;
+          updateOperation({
+            stageIndex: isZipStage ? 2 : 1,
+            stagePct: isZipStage ? Math.round(((pct - 80) / 20) * 100) : Math.round((pct / 80) * 100),
+            pct,
+            stage: metrics?.stage || (isZipStage ? 'Compress Workbook Package' : 'Format Worksheet Chunks'),
+            statusDetail: msg,
+            processedRecords: metrics?.processed,
+            totalRecords: metrics?.total ?? rows.length,
+            ratePerSec: metrics?.ratePerSec,
+            chunkIndex: metrics?.chunkIndex,
+            chunkCount: metrics?.chunkCount,
+          });
+        },
+        abortSignal: signal,
       });
       for (const art of artifacts) {
-        const url = URL.createObjectURL(art.blob);
-        const a = document.createElement('a');
-        a.href = url;
-        a.download = art.fileName;
-        document.body.appendChild(a);
-        a.click();
-        document.body.removeChild(a);
-        setTimeout(() => URL.revokeObjectURL(url), 1000);
+        triggerFileDownload(art.blob, art.fileName);
       }
-      setPerfProgress(null);
-      notify(
-        'success',
-        'Large Split Export Finished',
-        `Downloaded ${artifacts.length} .xlsx file(s) preserving all ${rows.length.toLocaleString()} rows cleanly.`
-      );
+      notify('success', 'Large Split Export Finished', `Downloaded ${artifacts.length} .xlsx file(s) preserving all ${rows.length.toLocaleString()} rows.`);
     } catch (err) {
-      setPerfProgress(null);
       notify('error', 'Export Stopped', err instanceof Error ? err.message : 'Cancelled');
+    } finally {
+      finishOperation();
     }
+  };
+
+  // Direct module integrations (no export + re-import needed!)
+  const handleSendToAutoCad = () => {
+    const { points } = SurveySheetBridge.extractCoordinatePoints(5000);
+    const valid = points.filter((p) => Number.isFinite(Number(p.easting)) && Number.isFinite(Number(p.northing)));
+    if (valid.length === 0) {
+      notify('warning', 'No Valid Coordinates', 'Enter numeric Easting & Northing coordinates first.');
+      return;
+    }
+    const entities = valid.flatMap((p, idx) => {
+      const x = Number(p.easting);
+      const y = Number(p.northing);
+      const z = Number(p.elevation) || 0;
+      return [
+        {
+          id: `sheet-pt-${Date.now()}-${idx}`,
+          handle: nextCadHandle(),
+          type: 'POINT' as const,
+          layer: 'SURVEY_POINTS',
+          color: 'Cyan' as const,
+          points: [{ x, y, z }],
+        },
+        {
+          id: `sheet-txt-${Date.now()}-${idx}`,
+          handle: nextCadHandle(),
+          type: 'TEXT' as const,
+          layer: 'SURVEY_LABELS',
+          color: 'Yellow' as const,
+          points: [{ x: x + 0.5, y: y + 0.5, z }],
+          text: p.pointId,
+          textHeight: 1.5,
+        },
+      ];
+    });
+    addCadEntities(entities, 'Spreadsheet Data Sheet');
+    notify('success', 'Sent to AutoCAD Drawing', `Added ${valid.length} coordinate points + labels to "${activeProject.projectName}".`);
+    navigate('cad-workspace');
+  };
+
+  const handleSendToCivil3d = () => {
+    const { points } = SurveySheetBridge.extractCoordinatePoints(5000);
+    const valid = points.filter((p) => Number.isFinite(Number(p.easting)) && Number.isFinite(Number(p.northing)));
+    if (valid.length === 0) {
+      notify('warning', 'No Valid Coordinates', 'Enter numeric Easting & Northing coordinates first.');
+      return;
+    }
+    const res = upsertCivil3dCogoPoints(
+      valid.map((p, idx) => ({
+        pointNumber: idx + 1,
+        name: p.pointId || `PT-${idx + 1}`,
+        rawDescription: p.description || 'SURVEY',
+        easting: Number(p.easting),
+        northing: Number(p.northing),
+        elevation: Number(p.elevation) || 0,
+        pointGroup: 'Spreadsheet_Data',
+      }))
+    );
+    notify('success', 'Civil 3D COGO Synced', `Added ${res.added} & updated ${res.updated} COGO Point(s) in Autodesk Bridge.`);
+    navigate('autodesk-status');
+  };
+
+  const handleSaveSnapshotToProject = () => {
+    const blob = ExcelExportService.exportSheetToCsvBlob(activeSheet, ',');
+    const fileName = `${activeProject.projectId}_${activeSheet.name}_Data.csv`;
+    void blob.text().then((txt) => {
+      registerProjectFile({
+        fileName,
+        folderPath: '01_Input/Survey_Data',
+        sizeBytes: txt.length,
+        sourceTool: 'Integrated Survey Data Sheet',
+        note: `Saved live spreadsheet snapshot (${sheetMatrix.rows.length} rows).`,
+        textContent: txt,
+      });
+      notify('success', 'Saved to Active Project', `Registered "${fileName}" inside ${activeProject.projectName}.`);
+    });
+  };
+
+  const handleAddSummaryReport = () => {
+    addReport({
+      toolId: 'suite',
+      toolName: 'Survey Data Sheet',
+      title: `Spreadsheet Summary — ${activeSheet.name} (${sheetMatrix.rows.length} rows)`,
+      summary: `Valid Rows: ${surveyValidation.validRowCount}/${surveyValidation.totalDataRows} · Duplicate IDs: ${surveyValidation.duplicatePointCount} · Invalid Values: ${surveyValidation.invalidNumberCount}`,
+      recordCount: sheetMatrix.rows.length,
+      status: surveyValidation.errorRowIndices.length === 0 ? 'Success' : 'Warning',
+      details: [
+        `Columns: ${sheetMatrix.headers.join(', ')}`,
+        `Duplicate Points: ${surveyValidation.duplicatePointCount}, Missing Fields: ${surveyValidation.missingFieldCount}, Invalid Numbers: ${surveyValidation.invalidNumberCount}`,
+      ],
+    });
+    notify('success', 'Report Logged', 'Saved spreadsheet QC & summary into Reports Center.');
+    navigate('reports');
   };
 
   return (
     <div className="flex flex-col h-full gap-2 overflow-hidden text-xs">
-      <input
-        ref={fileInputRef}
-        type="file"
-        accept=".xlsx,.xls,.csv,.txt"
-        onChange={handleFileUpload}
-        className="hidden"
-      />
-
       {/* Header Banner */}
-      <div className="ess-tool-header px-3.5 py-2 flex flex-wrap items-center justify-between gap-2 shrink-0 text-white">
+      <div className="ess-tool-header px-3.5 py-2 flex flex-wrap items-center justify-between gap-2 shrink-0">
         <div className="flex items-center gap-2.5 min-w-0">
-          <div className="w-9 h-9 rounded-lg bg-emerald-600 border border-emerald-300/60 flex items-center justify-center shrink-0">
-            <FileSpreadsheet className="w-5 h-5 text-white" />
+          <div className="w-9 h-9 rounded-md bg-emerald-600/20 border border-emerald-500/40 flex items-center justify-center shrink-0">
+            <FileSpreadsheet className="w-5 h-5 text-emerald-400" />
           </div>
           <div className="min-w-0">
-            <div className="text-sm font-extrabold leading-tight truncate">
-              Central Microsoft Excel Engine (.XLSX Studio)
+            <div className="text-sm font-bold leading-tight truncate text-[#F5F7FA]">
+              Integrated Survey Data Sheet (Excel-Style Manual Entry &amp; Copy-Paste)
             </div>
-            <div className="text-[11px] text-sky-200 truncate">
-              Shared Across All 13 Tools · OOXML Styles, 32+ Formulas, Conditional Formatting, Data Validation, Tables, Charts &amp; 17 Templates
+            <div className="text-[11px] text-[#9EB2C5] truncate">
+              Manual Entry · Ctrl+C / Ctrl+V from Microsoft Excel · 10,000+ Virtual Rows · Live Validation · Export .XLSX / .CSV / .PDF
             </div>
           </div>
         </div>
@@ -476,27 +655,44 @@ export const ExcelWorkspaceView: React.FC = () => {
           <button
             type="button"
             onClick={() => {
-              const created = ExcelWorkbookService.createWorkbook(`Project_${activeProject.projectId}_Workbook.xlsx`);
+              const created = createCleanSurveyWorkbook(
+                `Project_${activeProject.projectId}_DataSheet.xlsx`,
+                selectedPreset
+              );
               ExcelIntegrationManager.addAndActivateWorkbook(created);
-              notify('success', 'New Workbook', `Created "${created.fileName}".`);
+              notify('success', 'New Survey Sheet', `Created clean workbook "${created.fileName}" with ${selectedPreset} columns.`);
             }}
             className="ess-btn-white px-2.5 py-1 rounded text-[11px] font-bold flex items-center gap-1"
           >
-            <FilePlus2 className="w-3.5 h-3.5 text-blue-700" /> New
+            <FilePlus2 className="w-3.5 h-3.5 text-blue-700" /> New Sheet
           </button>
           <button
             type="button"
-            onClick={() => fileInputRef.current?.click()}
+            onClick={() => setShowPasteModal((v) => !v)}
             className="ess-btn-blue px-2.5 py-1 rounded text-[11px] font-bold flex items-center gap-1"
           >
-            <FolderOpen className="w-3.5 h-3.5" /> Open XLSX/CSV
+            <ClipboardPaste className="w-3.5 h-3.5" /> Paste from Excel
           </button>
           <button
             type="button"
             onClick={() => void handleSaveWorkbook(true)}
             className="ess-btn-green px-2.5 py-1 rounded text-[11px] font-bold flex items-center gap-1"
           >
-            <Save className="w-3.5 h-3.5" /> Save .XLSX
+            <Save className="w-3.5 h-3.5" /> Export .XLSX
+          </button>
+          <button
+            type="button"
+            onClick={handleExportCsv}
+            className="ess-btn-white px-2.5 py-1 rounded text-[11px] font-bold flex items-center gap-1"
+          >
+            <Download className="w-3.5 h-3.5 text-emerald-700" /> .CSV
+          </button>
+          <button
+            type="button"
+            onClick={handleExportPdf}
+            className="ess-btn-white px-2.5 py-1 rounded text-[11px] font-bold flex items-center gap-1"
+          >
+            <FileText className="w-3.5 h-3.5 text-red-700" /> .PDF
           </button>
           <button
             type="button"
@@ -525,25 +721,87 @@ export const ExcelWorkspaceView: React.FC = () => {
         </div>
       </div>
 
+      {/* Paste from Excel Modal / Inline Drawer */}
+      {showPasteModal && (
+        <div className="rounded-md border border-[#38A5FF]/60 bg-[#102338] p-3 shrink-0 space-y-2 shadow-xl">
+          <div className="flex items-center justify-between gap-2">
+            <span className="font-bold text-[#7CC4FA] flex items-center gap-1.5">
+              <ClipboardPaste className="w-4 h-4" /> Paste Tabular Data Directly from Microsoft Excel, LibreOffice Calc, or Google Sheets
+            </span>
+            <button type="button" onClick={() => setShowPasteModal(false)} className="p-0.5 rounded hover:bg-[#1E3A5A] text-slate-300">
+              <X className="w-4 h-4" />
+            </button>
+          </div>
+          <textarea
+            rows={5}
+            autoFocus
+            value={pasteModalText}
+            onChange={(e) => setPasteModalText(e.target.value)}
+            onPaste={(e) => {
+              const txt = e.clipboardData.getData('text/plain');
+              if (txt && txt.includes('\n')) {
+                e.preventDefault();
+                setPasteModalText(txt);
+              }
+            }}
+            placeholder={'Copy cells in Excel (Ctrl+C) and press Ctrl+V here...\nSupports Tab-separated, Comma-separated, or Semicolon-separated columns & 10,000+ rows.'}
+            className="w-full rounded border border-[#34495C] bg-[#0B1724] text-[#F5F7FA] p-2 font-mono text-[11.5px] outline-none focus:border-[#078BEE]"
+          />
+          <div className="flex flex-wrap items-center justify-between gap-2">
+            <div className="flex flex-wrap items-center gap-3 text-[11px] text-[#CBD5E1]">
+              <label className="flex items-center gap-1 cursor-pointer">
+                <input type="radio" checked={pasteReplaceMode === 'atCell'} onChange={() => setPasteReplaceMode('atCell')} />
+                Insert at Active Cell ({toA1Ref(activeCell.row, activeCell.col)})
+              </label>
+              <label className="flex items-center gap-1 cursor-pointer">
+                <input type="radio" checked={pasteReplaceMode === 'append'} onChange={() => setPasteReplaceMode('append')} />
+                Append Below Existing Rows
+              </label>
+              <label className="flex items-center gap-1 cursor-pointer">
+                <input type="radio" checked={pasteReplaceMode === 'replace'} onChange={() => setPasteReplaceMode('replace')} />
+                Replace All Sheet Data Rows
+              </label>
+            </div>
+            <div className="flex items-center gap-2">
+              <button
+                type="button"
+                onClick={() => {
+                  applyTabularPaste(pasteModalText, pasteReplaceMode);
+                  setPasteModalText('');
+                  setShowPasteModal(false);
+                }}
+                className="ess-btn-green px-3.5 py-1 rounded text-[11px] font-bold"
+              >
+                Apply Pasted Rows to Sheet
+              </button>
+              <button type="button" onClick={() => setShowPasteModal(false)} className="ess-btn-white px-2.5 py-1 rounded text-[11px] font-semibold">
+                Cancel
+              </button>
+            </div>
+          </div>
+        </div>
+      )}
+
       {/* Open Workbooks Switcher + Primary Sub-Tabs */}
-      <div className="flex flex-wrap items-center justify-between gap-2 bg-[#0c2d62] border border-blue-400/30 rounded-lg p-1.5 shrink-0">
+      <div className="flex flex-wrap items-center justify-between gap-2 bg-[#172434] border border-[#2E4255] rounded-md p-1.5 shrink-0">
         <div className="flex flex-wrap items-center gap-1">
           {(
             [
-              ['grid', '1. Spreadsheet Grid', Table2],
+              ['grid', '1. Spreadsheet Data Entry', Table2],
               ['rules', '2. Rules, CF & Links', ShieldCheck],
               ['charts', '3. Charts & Pivot Summary', BarChart3],
-              ['print', '4. Print & Protection', Printer],
-              ['templates', '5. 17 Templates', BookTemplate],
-              ['large-qa', '6. 10K Import & 21 Tests', Play],
+              ['print', '4. Print, Protection & Split Export', Printer],
+              ['templates', '5. Templates', BookTemplate],
             ] as const
           ).map(([key, label, Icon]) => (
             <button
               key={key}
               type="button"
               onClick={() => setStudioTab(key)}
-              className={`px-2.5 py-1 rounded text-[11px] font-bold flex items-center gap-1 transition-colors whitespace-nowrap ${
-                studioTab === key ? 'bg-[#1f78e8] text-white shadow' : 'text-sky-100 hover:bg-white/10'
+              className={`px-2.5 py-1 rounded text-[11px] font-semibold flex items-center gap-1 transition-colors whitespace-nowrap ${
+                studioTab === key
+                  ? 'bg-[#078BEE] text-white'
+                  : 'text-[#B9C7D6] hover:bg-[#223549] hover:text-white'
               }`}
             >
               <Icon className="w-3.5 h-3.5" />
@@ -552,12 +810,12 @@ export const ExcelWorkspaceView: React.FC = () => {
           ))}
         </div>
 
-        <div className="flex items-center gap-1.5 text-[11px] text-sky-100">
-          <span className="font-semibold">Workbook:</span>
+        <div className="flex items-center gap-1.5 text-[11px] text-[#B9C7D6]">
+          <span className="font-semibold">Sheet Book:</span>
           <select
             value={wb.id}
             onChange={(e) => ExcelIntegrationManager.setActiveWorkbookId(e.target.value)}
-            className="bg-[#081d42] text-white border border-sky-400/50 rounded px-2 py-0.5 font-mono text-[11px] max-w-[210px]"
+            className="ess-input py-0.5 font-mono text-[11px] max-w-[210px]"
           >
             {workbooks.map((w) => (
               <option key={w.id} value={w.id}>
@@ -578,8 +836,8 @@ export const ExcelWorkspaceView: React.FC = () => {
 
       {/* Inline Save As Bar */}
       {showSaveAsBar && (
-        <div className="ess-panel px-3 py-2 bg-[#edf4fc] shrink-0 flex flex-wrap items-center gap-2">
-          <span className="font-bold text-blue-950">Save Workbook Copy As:</span>
+        <div className="rounded border border-[#2E4255] bg-[#162434] px-3 py-2 shrink-0 flex flex-wrap items-center gap-2 text-[#F5F7FA]">
+          <span className="font-bold">Save Workbook Copy As:</span>
           <input
             type="text"
             value={saveAsName}
@@ -601,21 +859,17 @@ export const ExcelWorkspaceView: React.FC = () => {
           >
             Export .XLSX Copy
           </button>
-          <button
-            type="button"
-            onClick={() => setShowSaveAsBar(false)}
-            className="ess-btn-white px-2.5 py-1 rounded text-xs font-semibold"
-          >
+          <button type="button" onClick={() => setShowSaveAsBar(false)} className="ess-btn-white px-2.5 py-1 rounded text-xs font-semibold">
             Cancel
           </button>
         </div>
       )}
 
-      {/* Properties Drawer (optional) */}
+      {/* Properties Drawer */}
       {showPropertiesModal && (
-        <div className="ess-panel p-3 bg-white shrink-0 grid grid-cols-2 sm:grid-cols-4 gap-2">
+        <div className="rounded border border-[#2E4255] bg-[#162434] p-3 shrink-0 grid grid-cols-2 sm:grid-cols-4 gap-2 text-[#E2E8F0]">
           <div>
-            <label className="block text-[10px] font-bold text-slate-600">Title</label>
+            <label className="block text-[10px] font-bold text-[#9EB2C5]">Title</label>
             <input
               type="text"
               value={wb.properties.title}
@@ -624,7 +878,7 @@ export const ExcelWorkspaceView: React.FC = () => {
             />
           </div>
           <div>
-            <label className="block text-[10px] font-bold text-slate-600">Author</label>
+            <label className="block text-[10px] font-bold text-[#9EB2C5]">Author</label>
             <input
               type="text"
               value={wb.properties.author}
@@ -633,7 +887,7 @@ export const ExcelWorkspaceView: React.FC = () => {
             />
           </div>
           <div>
-            <label className="block text-[10px] font-bold text-slate-600">Company</label>
+            <label className="block text-[10px] font-bold text-[#9EB2C5]">Company</label>
             <input
               type="text"
               value={wb.properties.company}
@@ -642,7 +896,7 @@ export const ExcelWorkspaceView: React.FC = () => {
             />
           </div>
           <div>
-            <label className="block text-[10px] font-bold text-slate-600">Subject / Keywords</label>
+            <label className="block text-[10px] font-bold text-[#9EB2C5]">Subject / Keywords</label>
             <input
               type="text"
               value={wb.properties.subject}
@@ -653,55 +907,18 @@ export const ExcelWorkspaceView: React.FC = () => {
         </div>
       )}
 
-      {/* Animated Progress Banner for Large 10K-50K Dataset Operations */}
-      <AnimatePresence>
-        {perfProgress && (
-          <motion.div
-            initial={{ opacity: 0, y: -6 }}
-            animate={{ opacity: 1, y: 0 }}
-            exit={{ opacity: 0, y: -4 }}
-            transition={{ duration: 0.16, ease: [0.16, 1, 0.3, 1] }}
-            className="ess-panel px-3 py-2 bg-blue-50 border-blue-300 flex items-center justify-between gap-3 shrink-0"
-          >
-            <div className="flex-1">
-              <div className="flex justify-between font-bold text-blue-950 mb-1">
-                <span>{perfProgress.msg}</span>
-                <span className="font-mono tabular-nums">{perfProgress.pct}%</span>
-              </div>
-              <div className="h-2.5 bg-blue-200 rounded-full overflow-hidden relative">
-                <motion.div
-                  className="h-full w-full origin-left bg-gradient-to-r from-blue-700 to-emerald-500"
-                  initial={false}
-                  animate={{ scaleX: Math.max(0.02, Math.min(1, perfProgress.pct / 100)) }}
-                  transition={{ duration: 0.16, ease: [0.16, 1, 0.3, 1] }}
-                />
-                <div className="ess-progress-shimmer absolute inset-0 pointer-events-none" />
-              </div>
-            </div>
-            <button
-              type="button"
-              onClick={() => abortCtrlRef.current?.abort()}
-              className="ess-btn-red px-2.5 py-1 rounded text-[11px] font-bold"
-            >
-              Cancel
-            </button>
-          </motion.div>
-        )}
-      </AnimatePresence>
-
       {/* MAIN STUDIO CONTENT */}
       <div className="flex-1 min-h-0 overflow-y-auto pr-0.5 space-y-2">
-        {/* TAB 1: VIRTUALIZED EXCEL GRID */}
         {studioTab === 'grid' && (
-          <div className="ess-panel p-2.5 space-y-2 bg-white">
-            {/* Ribbon Action Toolbar */}
-            <div className="flex flex-wrap items-center justify-between gap-1.5 pb-1.5 border-b border-slate-200">
+          <div className="rounded-md border border-[#2E4255] bg-[#14202E] p-2.5 space-y-2 text-[#E2E8F0]">
+            {/* Row 1: Column Workflow Preset + Clipboard + Formatting + Row/Col Controls */}
+            <div className="flex flex-wrap items-center justify-between gap-1.5 pb-1.5 border-b border-[#26384B]">
               <div className="flex flex-wrap items-center gap-1">
                 <button
                   type="button"
                   onClick={handleUndo}
                   disabled={undoStack.length === 0}
-                  title="Undo"
+                  title="Undo (Ctrl+Z)"
                   className="ess-btn-white px-2 py-1 rounded text-[11px] font-bold disabled:opacity-40"
                 >
                   <Undo2 className="w-3.5 h-3.5" />
@@ -710,22 +927,65 @@ export const ExcelWorkspaceView: React.FC = () => {
                   type="button"
                   onClick={handleRedo}
                   disabled={redoStack.length === 0}
-                  title="Redo"
+                  title="Redo (Ctrl+Y)"
                   className="ess-btn-white px-2 py-1 rounded text-[11px] font-bold disabled:opacity-40"
                 >
                   <Redo2 className="w-3.5 h-3.5" />
                 </button>
-                <button type="button" onClick={() => handleCopyRange(false)} title="Copy" className="ess-btn-white px-2 py-1 rounded text-[11px]">
+                <button type="button" onClick={() => handleCopyRange(false)} title="Copy (Ctrl+C)" className="ess-btn-white px-2 py-1 rounded text-[11px]">
                   <ClipboardCopy className="w-3.5 h-3.5" />
                 </button>
-                <button type="button" onClick={() => handleCopyRange(true)} title="Cut" className="ess-btn-white px-2 py-1 rounded text-[11px]">
+                <button type="button" onClick={() => handleCopyRange(true)} title="Cut (Ctrl+X)" className="ess-btn-white px-2 py-1 rounded text-[11px]">
                   <Scissors className="w-3.5 h-3.5" />
                 </button>
-                <button type="button" onClick={handlePasteRange} disabled={!clipboard} title="Paste" className="ess-btn-white px-2 py-1 rounded text-[11px] disabled:opacity-40">
+                <button
+                  type="button"
+                  onClick={() => void handlePasteFromClipboardButton()}
+                  title="Paste from Clipboard (Ctrl+V)"
+                  className="ess-btn-white px-2 py-1 rounded text-[11px]"
+                >
                   <ClipboardPaste className="w-3.5 h-3.5" />
                 </button>
+                <button
+                  type="button"
+                  onClick={handleClearSelection}
+                  title="Clear Selected Cells (Delete)"
+                  className="ess-btn-white px-2 py-1 rounded text-[11px] flex items-center gap-1"
+                >
+                  <Eraser className="w-3.5 h-3.5" /> Clear
+                </button>
 
-                <span className="text-slate-300">|</span>
+                <span className="text-[#34495C]">|</span>
+
+                {/* Workflow Column Preset */}
+                <select
+                  value={selectedPreset}
+                  onChange={(e) => {
+                    const id = e.target.value as SurveyWorkflowPreset['id'];
+                    setSelectedPreset(id);
+                    commitWb(applyWorkflowPresetColumns(wb, activeSheet.id, id));
+                    const preset = SURVEY_WORKFLOW_PRESETS.find((p) => p.id === id);
+                    notify('info', 'Column Template Applied', `Row 1 configured for: ${preset?.label}`);
+                  }}
+                  title="Configure columns for survey workflow"
+                  className="ess-input py-0.5 text-[11px] font-semibold max-w-[205px]"
+                >
+                  {SURVEY_WORKFLOW_PRESETS.map((p) => (
+                    <option key={p.id} value={p.id}>
+                      Columns: {p.label}
+                    </option>
+                  ))}
+                </select>
+
+                <button
+                  type="button"
+                  onClick={() => setShowColumnBar((v) => !v)}
+                  className={`px-2 py-1 rounded border text-[11px] font-semibold flex items-center gap-1 ${
+                    showColumnBar ? 'bg-[#078BEE] text-white border-[#38A5FF]' : 'ess-btn-white'
+                  }`}
+                >
+                  <Columns3 className="w-3.5 h-3.5" /> Columns
+                </button>
 
                 <button
                   type="button"
@@ -737,25 +997,10 @@ export const ExcelWorkspaceView: React.FC = () => {
                     )
                   }
                   className={`px-2 py-1 rounded border text-[11px] font-black ${
-                    activeCellModel?.style?.bold ? 'bg-blue-700 text-white border-blue-800' : 'bg-white border-slate-300'
+                    activeCellModel?.style?.bold ? 'bg-[#078BEE] text-white border-[#38A5FF]' : 'ess-btn-white'
                   }`}
                 >
                   B
-                </button>
-                <button
-                  type="button"
-                  onClick={() =>
-                    commitWb(
-                      ExcelCellFormattingService.applyStyleToRange(wb, activeSheet.id, selectionRefString, {
-                        italic: !activeCellModel?.style?.italic,
-                      })
-                    )
-                  }
-                  className={`px-2 py-1 rounded border text-[11px] italic font-serif ${
-                    activeCellModel?.style?.italic ? 'bg-blue-700 text-white border-blue-800' : 'bg-white border-slate-300'
-                  }`}
-                >
-                  I
                 </button>
                 <select
                   value={activeCellModel?.style?.numberFormat || 'General'}
@@ -769,32 +1014,7 @@ export const ExcelWorkspaceView: React.FC = () => {
                   <option value="#,##0.00">#,##0.00</option>
                   <option value="0.00%">0.00%</option>
                   <option value="yyyy-mm-dd">YYYY-MM-DD</option>
-                  <option value="$#,##0.00">$#,##0.00</option>
-                  <option value="0.00E+00">Scientific</option>
                 </select>
-                <input
-                  type="color"
-                  title="Cell Fill Color"
-                  value={activeCellModel?.style?.fillColor || '#ffffff'}
-                  onChange={(e) =>
-                    commitWb(ExcelCellFormattingService.applyStyleToRange(wb, activeSheet.id, selectionRefString, { fillColor: e.target.value }))
-                  }
-                  className="w-7 h-6 rounded border border-slate-300 cursor-pointer"
-                />
-                <button
-                  type="button"
-                  onClick={() => commitWb(ExcelCellFormattingService.setBorders(wb, activeSheet.id, selectionRefString, 'thin'))}
-                  className="ess-btn-white px-2 py-1 rounded text-[11px] font-semibold"
-                >
-                  Borders
-                </button>
-                <button
-                  type="button"
-                  onClick={() => commitWb(ExcelCellFormattingService.mergeRange(wb, activeSheet.id, selectionRefString))}
-                  className="ess-btn-white px-2 py-1 rounded text-[11px] font-semibold"
-                >
-                  Merge
-                </button>
               </div>
 
               <div className="flex flex-wrap items-center gap-1">
@@ -804,7 +1024,7 @@ export const ExcelWorkspaceView: React.FC = () => {
                   className="ess-btn-white px-2 py-1 rounded text-[11px] font-bold flex items-center gap-1"
                   title="Sort selected column ascending"
                 >
-                  <ArrowDownAZ className="w-3.5 h-3.5" /> Sort A-Z
+                  <ArrowDownAZ className="w-3.5 h-3.5" /> A-Z
                 </button>
                 <button
                   type="button"
@@ -819,10 +1039,10 @@ export const ExcelWorkspaceView: React.FC = () => {
                     commitWb(ExcelFilterService.setFreezePanes(wb, activeSheet.id, activeSheet.freezePanes.row ? 0 : 1, 0))
                   }
                   className={`px-2 py-1 rounded border text-[11px] font-bold ${
-                    activeSheet.freezePanes.row > 0 ? 'bg-sky-700 text-white border-sky-800' : 'bg-white border-slate-300'
+                    activeSheet.freezePanes.row > 0 ? 'bg-[#078BEE] text-white border-[#38A5FF]' : 'ess-btn-white'
                   }`}
                 >
-                  {activeSheet.freezePanes.row > 0 ? 'Frozen Row 1' : 'Freeze Row 1'}
+                  {activeSheet.freezePanes.row > 0 ? 'Header Frozen' : 'Freeze Row 1'}
                 </button>
                 <button type="button" onClick={handleInsertRowAbove} className="ess-btn-white px-2 py-1 rounded text-[11px] font-semibold">
                   + Row
@@ -840,31 +1060,75 @@ export const ExcelWorkspaceView: React.FC = () => {
               </div>
             </div>
 
+            {/* Column Customization Drawer */}
+            {showColumnBar && (
+              <div className="p-2 rounded bg-[#1A2B3D] border border-[#2F465E] flex flex-wrap items-center gap-2">
+                <span className="font-bold text-[#7CC4FA]">
+                  Column {colIndexToLetters(activeCell.col)}:
+                </span>
+                <input
+                  type="text"
+                  value={renameColTitle}
+                  onChange={(e) => setRenameColTitle(e.target.value)}
+                  placeholder="Column Header Title"
+                  className="ess-input py-1 w-40"
+                />
+                <button
+                  type="button"
+                  onClick={() => {
+                    if (!renameColTitle.trim()) return;
+                    handleCommitCell(0, activeCell.col, renameColTitle.trim());
+                    notify('success', 'Column Renamed', `Column ${colIndexToLetters(activeCell.col)} renamed to "${renameColTitle.trim()}".`);
+                  }}
+                  className="ess-btn-blue px-2.5 py-1 rounded text-[11px] font-bold"
+                >
+                  Rename Column
+                </button>
+                <span className="text-[#34495C]">|</span>
+                <input
+                  type="text"
+                  value={newColTitle}
+                  onChange={(e) => setNewColTitle(e.target.value)}
+                  placeholder="New column name"
+                  className="ess-input py-1 w-36"
+                />
+                <button
+                  type="button"
+                  onClick={() => {
+                    const name = newColTitle.trim() || `Column ${activeSheet.colCount + 1}`;
+                    commitWb(ExcelWorkbookService.insertColumn(wb, activeSheet.id, activeCell.col + 1, name));
+                    notify('success', 'Column Inserted', `Added column "${name}" after ${colIndexToLetters(activeCell.col)}.`);
+                  }}
+                  className="ess-btn-green px-2.5 py-1 rounded text-[11px] font-bold flex items-center gap-1"
+                >
+                  <Plus className="w-3 h-3" /> Add Column After
+                </button>
+                <button
+                  type="button"
+                  onClick={() => {
+                    commitWb(ExcelWorkbookService.deleteColumn(wb, activeSheet.id, activeCell.col));
+                    notify('warning', 'Column Deleted', `Removed column ${colIndexToLetters(activeCell.col)}.`);
+                  }}
+                  className="ess-btn-red px-2.5 py-1 rounded text-[11px] font-bold flex items-center gap-1"
+                >
+                  <Trash2 className="w-3 h-3" /> Delete Column
+                </button>
+              </div>
+            )}
+
             {showFindBar && (
-              <div className="p-2 rounded bg-blue-50 border border-blue-200 flex flex-wrap items-center gap-2">
-                <input
-                  type="text"
-                  value={findText}
-                  onChange={(e) => setFindText(e.target.value)}
-                  placeholder="Find text..."
-                  className="ess-input py-1 w-40"
-                />
-                <input
-                  type="text"
-                  value={replaceText}
-                  onChange={(e) => setReplaceText(e.target.value)}
-                  placeholder="Replace with..."
-                  className="ess-input py-1 w-40"
-                />
+              <div className="p-2 rounded bg-[#1A2B3D] border border-[#2F465E] flex flex-wrap items-center gap-2">
+                <input type="text" value={findText} onChange={(e) => setFindText(e.target.value)} placeholder="Find text..." className="ess-input py-1 w-40" />
+                <input type="text" value={replaceText} onChange={(e) => setReplaceText(e.target.value)} placeholder="Replace with..." className="ess-input py-1 w-40" />
                 <button type="button" onClick={handleFindReplace} className="ess-btn-blue px-3 py-1 rounded text-[11px] font-bold">
                   Replace All in Sheet
                 </button>
               </div>
             )}
 
-            {/* Formula Bar + Live Filter Input */}
+            {/* Formula Bar + Quick Row Filter */}
             <div className="flex flex-wrap items-center gap-2">
-              <div className="px-2.5 py-1 rounded bg-[#e6f0fc] border border-blue-300 font-mono font-extrabold text-blue-950 min-w-[80px] text-center">
+              <div className="px-2.5 py-1 rounded bg-[#1C334D] border border-[#38A5FF]/40 font-mono font-extrabold text-[#E2E8F0] min-w-[78px] text-center">
                 {selectionRefString}
               </div>
               <form
@@ -874,12 +1138,12 @@ export const ExcelWorkspaceView: React.FC = () => {
                 }}
                 className="flex-1 flex items-center gap-1.5 min-w-[260px]"
               >
-                <span className="font-mono font-bold text-slate-500">fx</span>
+                <span className="font-mono font-bold text-[#9EB2C5]">fx</span>
                 <input
                   type="text"
                   value={formulaInput}
                   onChange={(e) => setFormulaInput(e.target.value)}
-                  placeholder={`Enter value or formula (supported: ${SUPPORTED_EXCEL_FUNCTIONS.slice(0, 6).join(', ')}...)`}
+                  placeholder={`Type value or formula (e.g. =SUM(D2:D10), ${SUPPORTED_EXCEL_FUNCTIONS.slice(0, 5).join(', ')})`}
                   className="ess-input flex-1 font-mono text-xs"
                 />
                 <button type="submit" className="ess-btn-green px-2.5 py-1 rounded text-[11px] font-bold">
@@ -891,17 +1155,17 @@ export const ExcelWorkspaceView: React.FC = () => {
                 <span
                   className={`px-2 py-0.5 rounded font-bold text-[10px] border ${
                     activeCellModel.formulaStatus === 'verified'
-                      ? 'bg-emerald-50 text-emerald-800 border-emerald-300'
+                      ? 'bg-emerald-950/70 text-emerald-300 border-emerald-500/40'
                       : activeCellModel.formulaStatus === 'deferred'
-                      ? 'bg-amber-50 text-amber-900 border-amber-300'
-                      : 'bg-red-50 text-red-800 border-red-300'
+                      ? 'bg-amber-950/70 text-amber-300 border-amber-500/40'
+                      : 'bg-red-950/70 text-red-300 border-red-500/40'
                   }`}
                 >
                   {activeCellModel.formulaStatus === 'verified'
-                    ? `Verified Result: ${activeCellModel.value}`
+                    ? `Result: ${activeCellModel.value}`
                     : activeCellModel.formulaStatus === 'deferred'
-                    ? 'Excel-Deferred (Requires Desktop Excel)'
-                    : `Formula Error: ${activeCellModel.value}`}
+                    ? 'Excel-Deferred'
+                    : `Error: ${activeCellModel.value}`}
                 </span>
               )}
 
@@ -911,9 +1175,78 @@ export const ExcelWorkspaceView: React.FC = () => {
                   type="text"
                   value={filterQuery}
                   onChange={(e) => setFilterQuery(e.target.value)}
-                  placeholder="Quick row filter..."
+                  placeholder="Search / filter rows..."
                   className="ess-input w-full pl-7 py-1 text-[11px]"
                 />
+              </div>
+            </div>
+
+            {/* Live Survey Validation Bar (non-destructive) */}
+            <div className="px-2.5 py-1.5 rounded bg-[#101B27] border border-[#283B4E] flex flex-wrap items-center justify-between gap-2 text-[11px]">
+              <div className="flex flex-wrap items-center gap-3">
+                <span className="font-bold text-[#9EB2C5]">Survey Check:</span>
+                <span>
+                  Data Rows: <strong className="text-[#F5F7FA] tabular-nums">{surveyValidation.totalDataRows.toLocaleString()}</strong>
+                </span>
+                <span className="text-emerald-400">
+                  Valid: <strong className="tabular-nums">{surveyValidation.validRowCount.toLocaleString()}</strong>
+                </span>
+                {surveyValidation.duplicatePointCount > 0 && (
+                  <span className="text-red-400 font-semibold">
+                    Duplicate Point IDs: {surveyValidation.duplicatePointCount}
+                  </span>
+                )}
+                {surveyValidation.missingFieldCount > 0 && (
+                  <span className="text-amber-300 font-semibold">
+                    Missing Mandatory: {surveyValidation.missingFieldCount}
+                  </span>
+                )}
+                {surveyValidation.invalidNumberCount > 0 && (
+                  <span className="text-red-400 font-semibold">
+                    Invalid Numeric Values: {surveyValidation.invalidNumberCount}
+                  </span>
+                )}
+                {surveyValidation.duplicateCoordCount > 0 && (
+                  <span className="text-amber-300 font-semibold">
+                    Duplicate Coordinates: {surveyValidation.duplicateCoordCount}
+                  </span>
+                )}
+                {surveyValidation.totalDataRows > 0 && surveyValidation.errorRowIndices.length === 0 && (
+                  <span className="text-emerald-400 font-bold flex items-center gap-1">
+                    <CheckCircle2 className="w-3.5 h-3.5" /> All entered rows valid
+                  </span>
+                )}
+              </div>
+
+              <div className="flex flex-wrap items-center gap-1.5">
+                {surveyValidation.issues.slice(0, 3).map((iss, idx) => (
+                  <button
+                    key={idx}
+                    type="button"
+                    onClick={() => {
+                      setScrollToRow(iss.row);
+                      setActiveCell({ row: iss.row, col: iss.col });
+                      setSelectionEnd({ row: iss.row, col: iss.col });
+                    }}
+                    className="px-2 py-0.5 rounded bg-red-950/70 hover:bg-red-900 border border-red-500/40 text-red-200 text-[10px] font-mono"
+                    title="Jump to cell with validation issue"
+                  >
+                    {toA1Ref(iss.row, iss.col)}: {iss.kind.replace(/_/g, ' ')}
+                  </button>
+                ))}
+                {surveyValidation.errorRowIndices.length > 0 && (
+                  <button
+                    type="button"
+                    onClick={() => setErrorsOnlyFilter((v) => !v)}
+                    className={`px-2 py-0.5 rounded text-[10px] font-bold border ${
+                      errorsOnlyFilter
+                        ? 'bg-red-600 text-white border-red-400'
+                        : 'bg-[#1D2D3E] text-red-300 border-red-500/40 hover:bg-red-950/60'
+                    }`}
+                  >
+                    {errorsOnlyFilter ? 'Show All Rows' : `Errors Only (${surveyValidation.errorRowIndices.length})`}
+                  </button>
+                )}
               </div>
             </div>
 
@@ -923,16 +1256,63 @@ export const ExcelWorkspaceView: React.FC = () => {
               activeCell={activeCell}
               selectionEnd={selectionEnd}
               filterQuery={filterQuery}
+              errorsOnlyFilter={errorsOnlyFilter}
+              validationErrors={surveyValidation.cellErrors}
+              errorRowsSet={errorRowsSet}
+              scrollToRow={scrollToRow}
               onSelectRange={(start, end) => {
                 setActiveCell(start);
                 setSelectionEnd(end);
               }}
               onCommitCell={handleCommitCell}
               onResizeCol={(colIdx, w) => commitWb(ExcelCellFormattingService.setColumnWidth(wb, activeSheet.id, colIdx, w), false)}
+              onCopy={() => handleCopyRange(false)}
+              onCut={() => handleCopyRange(true)}
+              onPasteText={(txt) => applyTabularPaste(txt, 'atCell')}
+              onUndo={handleUndo}
+              onRedo={handleRedo}
+              onClearSelection={handleClearSelection}
             />
 
+            {/* Direct Connection to Calculation, Autodesk & Reporting Modules */}
+            <div className="p-2 rounded bg-[#101C2A] border border-[#283B4E] flex flex-wrap items-center justify-between gap-2">
+              <div className="flex items-center gap-1.5 text-[11px] font-bold text-[#7CC4FA]">
+                <Send className="w-3.5 h-3.5" />
+                <span>Use Sheet Data Directly In Module:</span>
+              </div>
+              <div className="flex flex-wrap items-center gap-1">
+                <button type="button" onClick={() => navigate('tool-04')} className="ess-btn-blue px-2 py-1 rounded text-[10.5px] font-semibold">
+                  Coord Transform (04)
+                </button>
+                <button type="button" onClick={() => navigate('tool-01')} className="ess-btn-white px-2 py-1 rounded text-[10.5px] font-semibold">
+                  Text Plotter (01)
+                </button>
+                <button type="button" onClick={() => navigate('tool-02')} className="ess-btn-white px-2 py-1 rounded text-[10.5px] font-semibold">
+                  Polyline (02)
+                </button>
+                <button type="button" onClick={() => navigate('tool-03')} className="ess-btn-white px-2 py-1 rounded text-[10.5px] font-semibold">
+                  Distance (03)
+                </button>
+                <button type="button" onClick={() => navigate('tool-06')} className="ess-btn-white px-2 py-1 rounded text-[10.5px] font-semibold">
+                  Alignment (06)
+                </button>
+                <button type="button" onClick={handleSendToAutoCad} className="ess-btn-green px-2 py-1 rounded text-[10.5px] font-semibold">
+                  Send to AutoCAD
+                </button>
+                <button type="button" onClick={handleSendToCivil3d} className="ess-btn-purple px-2 py-1 rounded text-[10.5px] font-semibold">
+                  Sync Civil 3D COGO
+                </button>
+                <button type="button" onClick={handleSaveSnapshotToProject} className="ess-btn-white px-2 py-1 rounded text-[10.5px] font-semibold flex items-center gap-1">
+                  <FolderKanban className="w-3 h-3" /> Save to Project
+                </button>
+                <button type="button" onClick={handleAddSummaryReport} className="ess-btn-white px-2 py-1 rounded text-[10.5px] font-semibold">
+                  Add to Reports
+                </button>
+              </div>
+            </div>
+
             {/* Worksheet Tabs & Management Strip */}
-            <div className="flex flex-wrap items-center justify-between gap-2 pt-1 border-t border-slate-200">
+            <div className="flex flex-wrap items-center justify-between gap-2 pt-1 border-t border-[#26384B]">
               <div className="flex flex-wrap items-center gap-1">
                 {wb.sheets.map((s) => {
                   const isActive = s.id === activeSheet.id;
@@ -944,10 +1324,10 @@ export const ExcelWorkspaceView: React.FC = () => {
                       style={{ borderBottom: s.tabColor ? `3px solid ${s.tabColor}` : undefined }}
                       className={`px-3 py-1 rounded-t border text-[11px] font-bold flex items-center gap-1.5 ${
                         isActive
-                          ? 'bg-blue-700 text-white border-blue-800'
+                          ? 'bg-[#078BEE] text-white border-[#38A5FF]'
                           : s.hiddenState !== 'visible'
-                          ? 'bg-slate-200 text-slate-500 border-slate-300 italic'
-                          : 'bg-[#eef4fc] text-blue-950 border-blue-200 hover:bg-blue-100'
+                          ? 'bg-[#1D2B3A] text-slate-400 border-[#34495C] italic'
+                          : 'bg-[#18283A] text-[#CBD5E1] border-[#2E4255] hover:bg-[#22374D]'
                       }`}
                     >
                       {s.name}
@@ -987,25 +1367,13 @@ export const ExcelWorkspaceView: React.FC = () => {
                 >
                   Rename
                 </button>
-                <button
-                  type="button"
-                  onClick={() => commitWb(ExcelWorksheetService.copySheet(wb, activeSheet.id))}
-                  className="ess-btn-white px-2 py-0.5 rounded text-[10px] font-bold"
-                >
+                <button type="button" onClick={() => commitWb(ExcelWorksheetService.copySheet(wb, activeSheet.id))} className="ess-btn-white px-2 py-0.5 rounded text-[10px] font-bold">
                   Copy
                 </button>
-                <button
-                  type="button"
-                  onClick={() => commitWb(ExcelWorksheetService.moveSheet(wb, activeSheet.id, -1))}
-                  className="ess-btn-white px-1.5 py-0.5 rounded text-[10px] font-bold"
-                >
+                <button type="button" onClick={() => commitWb(ExcelWorksheetService.moveSheet(wb, activeSheet.id, -1))} className="ess-btn-white px-1.5 py-0.5 rounded text-[10px] font-bold">
                   ◀
                 </button>
-                <button
-                  type="button"
-                  onClick={() => commitWb(ExcelWorksheetService.moveSheet(wb, activeSheet.id, 1))}
-                  className="ess-btn-white px-1.5 py-0.5 rounded text-[10px] font-bold"
-                >
+                <button type="button" onClick={() => commitWb(ExcelWorksheetService.moveSheet(wb, activeSheet.id, 1))} className="ess-btn-white px-1.5 py-0.5 rounded text-[10px] font-bold">
                   ▶
                 </button>
                 <button
@@ -1037,12 +1405,12 @@ export const ExcelWorkspaceView: React.FC = () => {
               </div>
             </div>
 
-            <div className="px-2.5 py-1.5 rounded bg-slate-50 border border-slate-200 text-[11px] text-slate-600 flex flex-wrap items-center justify-between gap-2">
+            <div className="px-2.5 py-1 rounded bg-[#101C2A] border border-[#283B4E] text-[11px] text-[#9EB2C5] flex flex-wrap items-center justify-between gap-2">
               <span>
-                Embedded Grid Note: Interactive virtualized sheet for high-speed engineering review (supports 10,000–50,000+ rows). Advanced Excel visual fidelity exports via OOXML `.xlsx`.
+                Shortcuts: Ctrl+C Copy · Ctrl+V Paste from Excel · Ctrl+X Cut · Ctrl+Z/Y Undo/Redo · Delete Clear · Type directly or double-click any cell to edit
               </span>
-              <span className="font-mono font-semibold text-blue-900">
-                Rows: {activeSheet.rowCount.toLocaleString()} · Populated Cells: {Object.keys(activeSheet.cells).length.toLocaleString()}
+              <span className="font-mono font-semibold text-[#7CC4FA]">
+                Grid Rows: {activeSheet.rowCount.toLocaleString()} · Data Rows: {surveyValidation.totalDataRows.toLocaleString()}
               </span>
             </div>
           </div>
@@ -1051,10 +1419,9 @@ export const ExcelWorkspaceView: React.FC = () => {
         {/* TAB 2: CONDITIONAL FORMATTING, DATA VALIDATION, TABLES, NAMED RANGES & HYPERLINKS */}
         {studioTab === 'rules' && (
           <div className="grid grid-cols-1 lg:grid-cols-2 gap-2.5">
-            {/* Conditional Formatting */}
-            <div className="ess-panel overflow-hidden bg-white">
+            <div className="ess-panel overflow-hidden">
               <div className="ess-panel-header px-3 py-1.5 font-bold">Conditional Formatting Rules ({activeSheet.conditionalFormats.length})</div>
-              <div className="p-3 space-y-2">
+              <div className="p-3 space-y-2 bg-[var(--cad-card)]">
                 <div className="grid grid-cols-2 sm:grid-cols-4 gap-1.5">
                   <input type="text" value={cfSqref} onChange={(e) => setCfSqref(e.target.value)} placeholder="Range e.g. D2:D50" className="ess-input font-mono" />
                   <select value={cfType} onChange={(e) => setCfType(e.target.value as ConditionalRuleType)} className="ess-input">
@@ -1069,7 +1436,7 @@ export const ExcelWorkspaceView: React.FC = () => {
                   </select>
                   <input type="text" value={cfVal1} onChange={(e) => setCfVal1(e.target.value)} placeholder="Threshold / Text" className="ess-input font-mono" />
                   <div className="flex gap-1">
-                    <input type="color" value={cfColor} onChange={(e) => setCfColor(e.target.value)} className="w-8 h-7 rounded border border-slate-300" />
+                    <input type="color" value={cfColor} onChange={(e) => setCfColor(e.target.value)} className="w-8 h-7 rounded border border-slate-500" />
                     <button
                       type="button"
                       onClick={() => {
@@ -1093,7 +1460,7 @@ export const ExcelWorkspaceView: React.FC = () => {
                     </button>
                   </div>
                 </div>
-                <div className="max-h-40 overflow-auto divide-y divide-slate-100 border border-slate-200 rounded">
+                <div className="max-h-40 overflow-auto divide-y divide-[var(--cad-border)] border border-[var(--cad-border)] rounded">
                   {activeSheet.conditionalFormats.map((r) => (
                     <div key={r.id} className="px-2.5 py-1.5 flex items-center justify-between text-[11px]">
                       <span className="font-mono">
@@ -1102,23 +1469,22 @@ export const ExcelWorkspaceView: React.FC = () => {
                       <button
                         type="button"
                         onClick={() => commitWb(ExcelConditionalFormattingService.removeRule(wb, activeSheet.id, r.id))}
-                        className="text-red-700 hover:underline font-bold"
+                        className="text-red-400 hover:underline font-bold"
                       >
                         Remove
                       </button>
                     </div>
                   ))}
                   {activeSheet.conditionalFormats.length === 0 && (
-                    <div className="p-3 text-center text-slate-500">No conditional formatting rules on this sheet yet.</div>
+                    <div className="p-3 text-center text-[var(--cad-text-secondary)]">No conditional formatting rules on this sheet yet.</div>
                   )}
                 </div>
               </div>
             </div>
 
-            {/* Data Validation */}
-            <div className="ess-panel overflow-hidden bg-white">
+            <div className="ess-panel overflow-hidden">
               <div className="ess-panel-header px-3 py-1.5 font-bold">Data Validation Rules ({activeSheet.dataValidations.length})</div>
-              <div className="p-3 space-y-2">
+              <div className="p-3 space-y-2 bg-[var(--cad-card)]">
                 <div className="grid grid-cols-2 sm:grid-cols-4 gap-1.5">
                   <input type="text" value={dvSqref} onChange={(e) => setDvSqref(e.target.value)} placeholder="Range E2:E50" className="ess-input font-mono" />
                   <select value={dvType} onChange={(e) => setDvType(e.target.value as ValidationRuleType)} className="ess-input">
@@ -1149,7 +1515,7 @@ export const ExcelWorkspaceView: React.FC = () => {
                     Add Rule
                   </button>
                 </div>
-                <div className="max-h-40 overflow-auto divide-y divide-slate-100 border border-slate-200 rounded">
+                <div className="max-h-40 overflow-auto divide-y divide-[var(--cad-border)] border border-[var(--cad-border)] rounded">
                   {activeSheet.dataValidations.map((dv) => (
                     <div key={dv.id} className="px-2.5 py-1.5 flex items-center justify-between text-[11px]">
                       <span className="font-mono">
@@ -1158,23 +1524,22 @@ export const ExcelWorkspaceView: React.FC = () => {
                       <button
                         type="button"
                         onClick={() => commitWb(ExcelDataValidationService.removeRule(wb, activeSheet.id, dv.id))}
-                        className="text-red-700 hover:underline font-bold"
+                        className="text-red-400 hover:underline font-bold"
                       >
                         Remove
                       </button>
                     </div>
                   ))}
                   {activeSheet.dataValidations.length === 0 && (
-                    <div className="p-3 text-center text-slate-500">No data validation rules configured.</div>
+                    <div className="p-3 text-center text-[var(--cad-text-secondary)]">No data validation rules configured.</div>
                   )}
                 </div>
               </div>
             </div>
 
-            {/* Named Ranges & Excel Tables */}
-            <div className="ess-panel overflow-hidden bg-white">
+            <div className="ess-panel overflow-hidden">
               <div className="ess-panel-header px-3 py-1.5 font-bold">Named Ranges &amp; Excel Tables</div>
-              <div className="p-3 space-y-2">
+              <div className="p-3 space-y-2 bg-[var(--cad-card)]">
                 <div className="flex flex-wrap gap-1.5">
                   <input type="text" value={nrName} onChange={(e) => setNrName(e.target.value)} placeholder="Named Range" className="ess-input flex-1 font-mono" />
                   <input type="text" value={nrRef} onChange={(e) => setNrRef(e.target.value)} placeholder="$D$2:$D$20" className="ess-input w-32 font-mono" />
@@ -1203,7 +1568,7 @@ export const ExcelWorkspaceView: React.FC = () => {
                           totalsRowShown: false,
                         })
                       );
-                      notify('success', 'Excel Table Created', `Formatted ${ref} as OOXML Excel Table.`);
+                      notify('success', 'Excel Table Created', `Formatted ${ref} as an Excel Table.`);
                     }}
                     className="ess-btn-blue px-3 py-1 rounded font-bold text-[11px]"
                   >
@@ -1211,21 +1576,21 @@ export const ExcelWorkspaceView: React.FC = () => {
                   </button>
                 </div>
                 <div className="grid grid-cols-2 gap-2 text-[11px]">
-                  <div className="border border-slate-200 rounded p-2 space-y-1 max-h-32 overflow-auto">
-                    <div className="font-bold text-blue-950">Named Ranges ({wb.namedRanges.length})</div>
+                  <div className="border border-[var(--cad-border)] rounded p-2 space-y-1 max-h-32 overflow-auto">
+                    <div className="font-bold text-[#7CC4FA]">Named Ranges ({wb.namedRanges.length})</div>
                     {wb.namedRanges.map((n) => (
                       <div key={n.id} className="flex justify-between font-mono">
                         <span>{n.name} = {n.sheetName}!{n.ref}</span>
-                        <button type="button" onClick={() => commitWb(ExcelNamedRangeService.deleteNamedRange(wb, n.id))} className="text-red-700">×</button>
+                        <button type="button" onClick={() => commitWb(ExcelNamedRangeService.deleteNamedRange(wb, n.id))} className="text-red-400">×</button>
                       </div>
                     ))}
                   </div>
-                  <div className="border border-slate-200 rounded p-2 space-y-1 max-h-32 overflow-auto">
-                    <div className="font-bold text-blue-950">Excel Tables ({activeSheet.tables.length})</div>
+                  <div className="border border-[var(--cad-border)] rounded p-2 space-y-1 max-h-32 overflow-auto">
+                    <div className="font-bold text-[#7CC4FA]">Excel Tables ({activeSheet.tables.length})</div>
                     {activeSheet.tables.map((t) => (
                       <div key={t.id} className="flex justify-between font-mono">
                         <span>{t.name} ({t.ref})</span>
-                        <button type="button" onClick={() => commitWb(ExcelTableService.deleteTable(wb, activeSheet.id, t.id))} className="text-red-700">×</button>
+                        <button type="button" onClick={() => commitWb(ExcelTableService.deleteTable(wb, activeSheet.id, t.id))} className="text-red-400">×</button>
                       </div>
                     ))}
                   </div>
@@ -1233,12 +1598,11 @@ export const ExcelWorkspaceView: React.FC = () => {
               </div>
             </div>
 
-            {/* Hyperlinks */}
-            <div className="ess-panel overflow-hidden bg-white">
+            <div className="ess-panel overflow-hidden">
               <div className="ess-panel-header px-3 py-1.5 font-bold flex items-center gap-1.5">
                 <Link2 className="w-3.5 h-3.5" /> Hyperlinks (Internal &amp; External)
               </div>
-              <div className="p-3 space-y-2">
+              <div className="p-3 space-y-2 bg-[var(--cad-card)]">
                 <div className="flex flex-wrap gap-1.5">
                   <input type="text" value={hlCell} onChange={(e) => setHlCell(e.target.value)} placeholder="Cell A1" className="ess-input w-20 font-mono" />
                   <input type="text" value={hlTarget} onChange={(e) => setHlTarget(e.target.value)} placeholder="https://... or #Sheet2!A1" className="ess-input flex-1 font-mono" />
@@ -1257,30 +1621,30 @@ export const ExcelWorkspaceView: React.FC = () => {
                     Add Link
                   </button>
                 </div>
-                <div className="max-h-32 overflow-auto border border-slate-200 rounded divide-y divide-slate-100 text-[11px]">
+                <div className="max-h-32 overflow-auto border border-[var(--cad-border)] rounded divide-y divide-[var(--cad-border)] text-[11px]">
                   {activeSheet.hyperlinks.map((h) => (
                     <div key={h.id} className="px-2.5 py-1.5 flex items-center justify-between font-mono">
                       <span>
                         <strong>{h.cellRef}</strong> → {h.target} ({h.isInternal ? 'Internal Sheet' : 'External URL'})
                       </span>
-                      <button type="button" onClick={() => commitWb(ExcelHyperlinkService.removeHyperlink(wb, activeSheet.id, h.id))} className="text-red-700 font-bold">
+                      <button type="button" onClick={() => commitWb(ExcelHyperlinkService.removeHyperlink(wb, activeSheet.id, h.id))} className="text-red-400 font-bold">
                         Remove
                       </button>
                     </div>
                   ))}
-                  {activeSheet.hyperlinks.length === 0 && <div className="p-3 text-center text-slate-500">No hyperlinks added to this sheet.</div>}
+                  {activeSheet.hyperlinks.length === 0 && <div className="p-3 text-center text-[var(--cad-text-secondary)]">No hyperlinks added to this sheet.</div>}
                 </div>
               </div>
             </div>
           </div>
         )}
 
-        {/* TAB 3: CHARTS & PIVOT-READY SUMMARY */}
+        {/* TAB 3: CHARTS & PIVOT SUMMARY */}
         {studioTab === 'charts' && (
           <div className="grid grid-cols-1 lg:grid-cols-12 gap-2.5">
-            <div className="lg:col-span-6 ess-panel overflow-hidden bg-white">
-              <div className="ess-panel-header px-3 py-1.5 font-bold">OOXML Excel Charts ({activeSheet.charts.length})</div>
-              <div className="p-3 space-y-2.5">
+            <div className="lg:col-span-6 ess-panel overflow-hidden">
+              <div className="ess-panel-header px-3 py-1.5 font-bold">Charts ({activeSheet.charts.length})</div>
+              <div className="p-3 space-y-2.5 bg-[var(--cad-card)]">
                 <div className="grid grid-cols-2 sm:grid-cols-4 gap-1.5">
                   <input type="text" value={chartTitle} onChange={(e) => setChartTitle(e.target.value)} placeholder="Chart Title" className="ess-input col-span-2" />
                   <select value={chartType} onChange={(e) => setChartType(e.target.value as ExcelChartType)} className="ess-input">
@@ -1309,7 +1673,7 @@ export const ExcelWorkspaceView: React.FC = () => {
                           series: [{ name: 'Series 1', valuesRange: `${activeSheet.name}!${chartValRange}`, colorHex: '#1D4ED8' }],
                         })
                       );
-                      notify('success', 'Chart Added', `Added ${chartType} chart embedded into .xlsx drawing XML.`);
+                      notify('success', 'Chart Added', `Added ${chartType} chart to workbook.`);
                     }}
                     className="ess-btn-green rounded font-bold text-[11px]"
                   >
@@ -1317,8 +1681,8 @@ export const ExcelWorkspaceView: React.FC = () => {
                   </button>
                 </div>
                 <div className="grid grid-cols-2 gap-1.5">
-                  <input type="text" value={chartCatRange} onChange={(e) => setChartCatRange(e.target.value)} placeholder="Categories A2:A10" className="ess-input font-mono" />
-                  <input type="text" value={chartValRange} onChange={(e) => setChartValRange(e.target.value)} placeholder="Values D2:D10" className="ess-input font-mono" />
+                  <input type="text" value={chartCatRange} onChange={(e) => setChartCatRange(e.target.value)} placeholder="Categories A2:A20" className="ess-input font-mono" />
+                  <input type="text" value={chartValRange} onChange={(e) => setChartValRange(e.target.value)} placeholder="Values D2:D20" className="ess-input font-mono" />
                 </div>
                 <div className="space-y-2.5 max-h-[340px] overflow-auto">
                   {activeSheet.charts.map((ch) => (
@@ -1331,23 +1695,23 @@ export const ExcelWorkspaceView: React.FC = () => {
                     />
                   ))}
                   {activeSheet.charts.length === 0 && (
-                    <div className="p-6 text-center text-slate-500 border border-dashed border-slate-300 rounded">
-                      No charts on "{activeSheet.name}". Configure ranges above to add a live OOXML chart.
+                    <div className="p-6 text-center text-[var(--cad-text-secondary)] border border-dashed border-[var(--cad-border)] rounded">
+                      Enter or paste rows in the grid first, then add a chart here.
                     </div>
                   )}
                 </div>
               </div>
             </div>
 
-            <div className="lg:col-span-6 ess-panel overflow-hidden bg-white">
+            <div className="lg:col-span-6 ess-panel overflow-hidden">
               <div className="ess-panel-header px-3 py-1.5 font-bold flex items-center justify-between">
                 <span>Pivot-Ready Grouping &amp; Summary Report</span>
-                <span className="text-[10px] text-amber-200 font-normal">Formula-driven COUNTIF / SUMIF (Not native PivotTable XML)</span>
+                <span className="text-[10px] text-[var(--cad-text-muted)] font-normal">Formula-driven COUNTIF / SUMIF</span>
               </div>
-              <div className="p-3 space-y-2.5">
+              <div className="p-3 space-y-2.5 bg-[var(--cad-card)]">
                 <div className="grid grid-cols-3 gap-2">
                   <div>
-                    <label className="block text-[10px] font-bold text-slate-600">Group By Column</label>
+                    <label className="block text-[10px] font-bold text-[var(--cad-text-secondary)]">Group By Column</label>
                     <select value={pivotGroupCol} onChange={(e) => setPivotGroupCol(e.target.value)} className="ess-input w-full">
                       {sheetMatrix.headers.map((h) => (
                         <option key={h} value={h}>{h}</option>
@@ -1355,7 +1719,7 @@ export const ExcelWorkspaceView: React.FC = () => {
                     </select>
                   </div>
                   <div>
-                    <label className="block text-[10px] font-bold text-slate-600">Summarize Numeric Column</label>
+                    <label className="block text-[10px] font-bold text-[var(--cad-text-secondary)]">Summarize Numeric Column</label>
                     <select value={pivotValCol} onChange={(e) => setPivotValCol(e.target.value)} className="ess-input w-full">
                       {sheetMatrix.headers.map((h) => (
                         <option key={h} value={h}>{h}</option>
@@ -1375,7 +1739,7 @@ export const ExcelWorkspaceView: React.FC = () => {
                             pivotValCol ? [pivotValCol] : []
                           )
                         );
-                        notify('success', 'Summary Sheet Generated', `Added Pivot-Ready Summary worksheet using SUMIF/COUNTIF formulas.`);
+                        notify('success', 'Summary Sheet Generated', 'Added Pivot-Ready Summary worksheet using SUMIF/COUNTIF.');
                       }}
                       className="ess-btn-blue w-full py-1.5 rounded font-bold text-[11px]"
                     >
@@ -1385,7 +1749,7 @@ export const ExcelWorkspaceView: React.FC = () => {
                 </div>
 
                 {pivotSummary ? (
-                  <div className="max-h-[280px] overflow-auto border border-blue-200 rounded">
+                  <div className="max-h-[280px] overflow-auto border border-[var(--cad-border)] rounded">
                     <table className="ess-grid">
                       <thead>
                         <tr>
@@ -1414,7 +1778,7 @@ export const ExcelWorkspaceView: React.FC = () => {
                             ))}
                           </tr>
                         ))}
-                        <tr className="bg-amber-50 font-extrabold">
+                        <tr className="bg-amber-950/30 font-extrabold">
                           <td>GRAND TOTAL</td>
                           <td className="text-right font-mono">{pivotSummary.grandTotalCount}</td>
                           {pivotSummary.valueColumns.map((vc) => (
@@ -1427,7 +1791,7 @@ export const ExcelWorkspaceView: React.FC = () => {
                     </table>
                   </div>
                 ) : (
-                  <div className="p-4 text-center text-slate-500">Add tabular rows on the active sheet to build grouped summaries.</div>
+                  <div className="p-4 text-center text-[var(--cad-text-secondary)]">Enter or paste survey rows to inspect grouped summaries.</div>
                 )}
               </div>
             </div>
@@ -1437,11 +1801,11 @@ export const ExcelWorkspaceView: React.FC = () => {
         {/* TAB 4: PRINT, PAGE SETUP & PROTECTION */}
         {studioTab === 'print' && (
           <div className="grid grid-cols-1 lg:grid-cols-2 gap-2.5">
-            <div className="ess-panel overflow-hidden bg-white">
+            <div className="ess-panel overflow-hidden">
               <div className="ess-panel-header px-3 py-1.5 font-bold">Page Setup, Margins, Print Area &amp; Headers</div>
-              <div className="p-3 grid grid-cols-2 gap-2.5">
+              <div className="p-3 grid grid-cols-2 gap-2.5 bg-[var(--cad-card)]">
                 <div>
-                  <label className="block font-bold text-slate-700">Paper Size</label>
+                  <label className="block font-bold text-[var(--cad-text-secondary)]">Paper Size</label>
                   <select
                     value={activeSheet.pageSetup.paperSize}
                     onChange={(e) => commitWb(ExcelPrintService.updatePageSetup(wb, activeSheet.id, { paperSize: e.target.value as 'A4' | 'A3' | 'Letter' | 'Legal' }))}
@@ -1454,7 +1818,7 @@ export const ExcelWorkspaceView: React.FC = () => {
                   </select>
                 </div>
                 <div>
-                  <label className="block font-bold text-slate-700">Orientation</label>
+                  <label className="block font-bold text-[var(--cad-text-secondary)]">Orientation</label>
                   <select
                     value={activeSheet.pageSetup.orientation}
                     onChange={(e) => commitWb(ExcelPrintService.updatePageSetup(wb, activeSheet.id, { orientation: e.target.value as 'portrait' | 'landscape' }))}
@@ -1465,17 +1829,17 @@ export const ExcelWorkspaceView: React.FC = () => {
                   </select>
                 </div>
                 <div>
-                  <label className="block font-bold text-slate-700">Print Area (Optional)</label>
+                  <label className="block font-bold text-[var(--cad-text-secondary)]">Print Area (Optional)</label>
                   <input
                     type="text"
                     value={activeSheet.pageSetup.printArea || ''}
-                    placeholder="e.g. A1:H40"
+                    placeholder="e.g. A1:E40"
                     onChange={(e) => commitWb(ExcelPrintService.updatePageSetup(wb, activeSheet.id, { printArea: e.target.value || undefined }))}
                     className="ess-input w-full font-mono"
                   />
                 </div>
                 <div>
-                  <label className="block font-bold text-slate-700">Repeat Header Rows</label>
+                  <label className="block font-bold text-[var(--cad-text-secondary)]">Repeat Header Rows</label>
                   <input
                     type="text"
                     value={activeSheet.pageSetup.printTitleRows || ''}
@@ -1485,7 +1849,7 @@ export const ExcelWorkspaceView: React.FC = () => {
                   />
                 </div>
                 <div className="col-span-2">
-                  <label className="block font-bold text-slate-700">Header Text</label>
+                  <label className="block font-bold text-[var(--cad-text-secondary)]">Header Text</label>
                   <input
                     type="text"
                     value={activeSheet.pageSetup.headerText}
@@ -1494,7 +1858,7 @@ export const ExcelWorkspaceView: React.FC = () => {
                   />
                 </div>
                 <div className="col-span-2">
-                  <label className="block font-bold text-slate-700">Footer Text (&amp;P=Page, &amp;N=Pages, &amp;D=Date)</label>
+                  <label className="block font-bold text-[var(--cad-text-secondary)]">Footer Text</label>
                   <input
                     type="text"
                     value={activeSheet.pageSetup.footerText}
@@ -1502,27 +1866,26 @@ export const ExcelWorkspaceView: React.FC = () => {
                     className="ess-input w-full font-mono"
                   />
                 </div>
-                <div className="col-span-2 flex justify-end">
-                  <button
-                    type="button"
-                    onClick={() => window.print()}
-                    className="ess-btn-blue px-3 py-1.5 rounded font-bold flex items-center gap-1.5"
-                  >
-                    <Printer className="w-3.5 h-3.5" /> Browser Print Preview
+                <div className="col-span-2 flex justify-end gap-2">
+                  <button type="button" onClick={handleExportPdf} className="ess-btn-green px-3 py-1.5 rounded font-bold flex items-center gap-1.5">
+                    <FileText className="w-3.5 h-3.5" /> Export PDF Report
+                  </button>
+                  <button type="button" onClick={() => window.print()} className="ess-btn-blue px-3 py-1.5 rounded font-bold flex items-center gap-1.5">
+                    <Printer className="w-3.5 h-3.5" /> Print Preview
                   </button>
                 </div>
               </div>
             </div>
 
-            <div className="ess-panel overflow-hidden bg-white">
+            <div className="ess-panel overflow-hidden">
               <div className="ess-panel-header px-3 py-1.5 font-bold flex items-center gap-1.5">
                 <Lock className="w-3.5 h-3.5" /> Worksheet &amp; Workbook Protection
               </div>
-              <div className="p-3 space-y-2.5">
-                <div className="p-2.5 rounded bg-amber-50 border border-amber-300 text-amber-950 text-[11px] flex items-start gap-2">
-                  <AlertTriangle className="w-4 h-4 text-amber-600 shrink-0 mt-0.5" />
+              <div className="p-3 space-y-2.5 bg-[var(--cad-card)]">
+                <div className="p-2.5 rounded bg-amber-950/40 border border-amber-500/40 text-amber-200 text-[11px] flex items-start gap-2">
+                  <AlertTriangle className="w-4 h-4 text-amber-400 shrink-0 mt-0.5" />
                   <span>
-                    <strong>Security Honesty Notice:</strong> Worksheet and workbook structure protection (`&lt;sheetProtection&gt;` / `&lt;workbookProtection&gt;`) prevents accidental edits in Excel UI, NOT cryptographic encryption or strong security.
+                    <strong>Protection Scope:</strong> Locks cells against accidental UI editing in Excel; not cryptographic encryption.
                   </span>
                 </div>
                 <label className="flex items-center gap-2 font-bold cursor-pointer">
@@ -1547,26 +1910,49 @@ export const ExcelWorkspaceView: React.FC = () => {
                     checked={wb.workbookStructureLocked}
                     onChange={(e) => commitWb(ExcelProtectionService.setWorkbookStructureLock(wb, e.target.checked))}
                   />
-                  Lock Workbook Structure (Prevent Sheet Rename / Delete / Move)
+                  Lock Workbook Structure
                 </label>
+
+                <div className="pt-3 border-t border-[var(--cad-border)] space-y-2">
+                  <div className="font-bold text-[#7CC4FA]">Large Dataset Export &amp; Auto-Split Guard</div>
+                  <p className="text-[11px] text-[var(--cad-text-secondary)]">
+                    Preserves every row without truncation by automatically splitting large workbooks across multiple sheets or files.
+                  </p>
+                  <div className="flex items-end gap-2">
+                    <div className="flex-1">
+                      <label className="block text-[10px] font-bold text-[var(--cad-text-secondary)]">Rows Per Sheet Split Threshold</label>
+                      <input
+                        type="number"
+                        min={500}
+                        max={1048575}
+                        value={splitThreshold}
+                        onChange={(e) => setSplitThreshold(Math.max(500, Number(e.target.value)))}
+                        className="ess-input w-full font-mono"
+                      />
+                    </div>
+                    <button type="button" onClick={() => void handleLargeSplitExport()} className="ess-btn-green px-3.5 py-1.5 rounded font-bold">
+                      Export Active Sheet (Auto-Split)
+                    </button>
+                  </div>
+                </div>
               </div>
             </div>
           </div>
         )}
 
-        {/* TAB 5: ALL 17 ENGINEERING EXCEL TEMPLATES */}
+        {/* TAB 5: 11 TEMPLATES */}
         {studioTab === 'templates' && (
           <div className="grid grid-cols-1 sm:grid-cols-2 lg:grid-cols-3 gap-2.5">
             {ENGINEERING_EXCEL_TEMPLATES.map((tpl) => (
-              <div key={tpl.id} className="ess-panel p-3 bg-white flex flex-col justify-between gap-2">
+              <div key={tpl.id} className="ess-panel p-3 bg-[var(--cad-card)] flex flex-col justify-between gap-2">
                 <div>
                   <div className="flex items-center justify-between gap-2 mb-1">
-                    <span className="font-mono font-extrabold text-blue-900">Template #{String(tpl.number).padStart(2, '0')}</span>
-                    <span className="text-[10px] font-semibold text-slate-500">{tpl.category} · {tpl.toolRef}</span>
+                    <span className="font-mono font-extrabold text-[#38A5FF]">Template #{String(tpl.number).padStart(2, '0')}</span>
+                    <span className="text-[10px] font-semibold text-[var(--cad-text-secondary)]">{tpl.category} · {tpl.toolRef}</span>
                   </div>
-                  <div className="font-extrabold text-slate-900 text-xs">{tpl.name}</div>
-                  <p className="text-[11px] text-slate-600 mt-1">{tpl.description}</p>
-                  <div className="text-[10px] font-mono text-teal-800 mt-1.5">
+                  <div className="font-extrabold text-[var(--cad-text)] text-xs">{tpl.name}</div>
+                  <p className="text-[11px] text-[var(--cad-text-secondary)] mt-1">{tpl.description}</p>
+                  <div className="text-[10px] font-mono text-emerald-400 mt-1.5">
                     Includes: {tpl.featuresIncluded.join(' · ')}
                   </div>
                 </div>
@@ -1576,7 +1962,7 @@ export const ExcelWorkspaceView: React.FC = () => {
                     onClick={() => {
                       const opened = ExcelIntegrationManager.openTemplate(tpl.id);
                       setStudioTab('grid');
-                      notify('success', 'Template Loaded', `Opened "${opened.fileName}" in Excel Studio.`);
+                      notify('success', 'Template Loaded', `Opened "${opened.fileName}" in Data Sheet.`);
                     }}
                     className="ess-btn-blue flex-1 py-1.5 rounded font-bold text-[11px]"
                   >
@@ -1596,145 +1982,6 @@ export const ExcelWorkspaceView: React.FC = () => {
                 </div>
               </div>
             ))}
-          </div>
-        )}
-
-        {/* TAB 6: 10,000+ ROW IMPORT / SPLIT EXPORT & 21-POINT QA SUITE */}
-        {studioTab === 'large-qa' && (
-          <div className="space-y-2.5">
-            <div className="grid grid-cols-1 lg:grid-cols-2 gap-2.5">
-              {/* Configurable Import & 10K Benchmark */}
-              <div className="ess-panel overflow-hidden bg-white">
-                <div className="ess-panel-header px-3 py-1.5 font-bold">High-Volume Import (XLSX / XLS / CSV / TXT)</div>
-                <div className="p-3 space-y-2">
-                  <div className="grid grid-cols-3 gap-2">
-                    <div>
-                      <label className="block text-[10px] font-bold text-slate-600">CSV/TXT Delimiter</label>
-                      <select
-                        value={importDelim}
-                        onChange={(e) => setImportDelim(e.target.value as ExcelImportOptions['delimiter'])}
-                        className="ess-input w-full font-mono"
-                      >
-                        <option value=",">Comma (,)</option>
-                        <option value={'\t'}>Tab (\t)</option>
-                        <option value=";">Semicolon (;)</option>
-                        <option value="|">Pipe (|)</option>
-                        <option value=" ">Whitespace</option>
-                      </select>
-                    </div>
-                    <div>
-                      <label className="block text-[10px] font-bold text-slate-600">Header Row #</label>
-                      <input type="number" min={1} value={importHeaderRow} onChange={(e) => setImportHeaderRow(Math.max(1, Number(e.target.value)))} className="ess-input w-full font-mono" />
-                    </div>
-                    <div>
-                      <label className="block text-[10px] font-bold text-slate-600">Data Start Row #</label>
-                      <input type="number" min={1} value={importStartRow} onChange={(e) => setImportStartRow(Math.max(1, Number(e.target.value)))} className="ess-input w-full font-mono" />
-                    </div>
-                  </div>
-
-                  <div className="flex flex-wrap gap-1.5 pt-1">
-                    <button type="button" onClick={() => fileInputRef.current?.click()} className="ess-btn-blue px-3 py-1.5 rounded font-bold flex items-center gap-1">
-                      <Upload className="w-3.5 h-3.5" /> Import File
-                    </button>
-                    <button type="button" onClick={() => void handleGenerateLargeStressTest(10000)} className="ess-btn-green px-3 py-1.5 rounded font-bold">
-                      Benchmark 10,000 Rows
-                    </button>
-                    <button type="button" onClick={() => void handleGenerateLargeStressTest(25000)} className="ess-btn-purple px-3 py-1.5 rounded font-bold">
-                      Benchmark 25,000 Rows
-                    </button>
-                  </div>
-
-                  {lastImportStats && (
-                    <div className="p-2 rounded bg-emerald-50 border border-emerald-300 text-[11px] space-y-0.5 font-mono">
-                      <div>File: <strong>{lastImportStats.fileName}</strong> ({lastImportStats.format})</div>
-                      <div>Rows: <strong>{lastImportStats.totalRowsImported.toLocaleString()}</strong> in {lastImportStats.durationMs} ms · Duplicates: {lastImportStats.duplicateRowIndices.length} · Formulas: {lastImportStats.formulaCellsDetected}</div>
-                    </div>
-                  )}
-                </div>
-              </div>
-
-              {/* Large Auto-Split Export */}
-              <div className="ess-panel overflow-hidden bg-white">
-                <div className="ess-panel-header px-3 py-1.5 font-bold">Large Dataset Export &amp; Auto-Split Guard</div>
-                <div className="p-3 space-y-2">
-                  <p className="text-[11px] text-slate-600">
-                    Never silently truncates rows. Automatically splits datasets across multiple worksheets or workbook files once row threshold or Excel limit (1,048,576 rows) is reached.
-                  </p>
-                  <div className="flex items-end gap-2">
-                    <div className="flex-1">
-                      <label className="block text-[10px] font-bold text-slate-600">Rows Per Sheet Split Threshold</label>
-                      <input
-                        type="number"
-                        min={500}
-                        max={1048575}
-                        value={splitThreshold}
-                        onChange={(e) => setSplitThreshold(Math.max(500, Number(e.target.value)))}
-                        className="ess-input w-full font-mono"
-                      />
-                    </div>
-                    <button type="button" onClick={() => void handleLargeSplitExport()} className="ess-btn-green px-3.5 py-1.5 rounded font-bold">
-                      Export Active Sheet (Auto-Split)
-                    </button>
-                  </div>
-                </div>
-              </div>
-            </div>
-
-            {/* 21-Point Verification Test Suite */}
-            <div className="ess-panel overflow-hidden bg-white">
-              <div className="ess-panel-header px-3 py-2 flex items-center justify-between">
-                <span className="font-bold">Section 21 — Complete Excel Engine Verification Suite (21 Checks)</span>
-                <button
-                  type="button"
-                  disabled={qaRunning}
-                  onClick={async () => {
-                    setQaRunning(true);
-                    const res = await ExcelVerificationService.runAll21Checks();
-                    setQaResult(res);
-                    setQaRunning(false);
-                    notify(
-                      res.failedChecks === 0 ? 'success' : 'error',
-                      'Excel 21-Point QA Finished',
-                      `${res.passedChecks}/${res.totalChecks} checks passed.`
-                    );
-                  }}
-                  className="ess-btn-green px-3 py-1 rounded text-[11px] font-bold flex items-center gap-1"
-                >
-                  <Play className="w-3.5 h-3.5" /> {qaRunning ? 'Running...' : 'Run All 21 Excel Tests'}
-                </button>
-              </div>
-
-              {qaResult ? (
-                <div className="p-3 space-y-2.5">
-                  <div className="p-2.5 rounded bg-blue-50 border border-blue-200 text-[11px] text-blue-950">
-                    <strong>Honesty &amp; Architecture Report:</strong> {qaResult.capabilityHonestyNote}
-                  </div>
-                  <div className="grid grid-cols-1 md:grid-cols-2 lg:grid-cols-3 gap-1.5 max-h-[300px] overflow-auto">
-                    {qaResult.checks.map((c) => (
-                      <div
-                        key={c.id}
-                        className={`p-2 rounded border text-[11px] ${
-                          c.passed ? 'bg-emerald-50/70 border-emerald-300' : 'bg-red-50 border-red-300'
-                        }`}
-                      >
-                        <div className="flex items-center justify-between font-bold">
-                          <span className="inline-flex items-center gap-1">
-                            {c.passed ? <CheckCircle2 className="w-3.5 h-3.5 text-emerald-700" /> : <AlertTriangle className="w-3.5 h-3.5 text-red-700" />}
-                            #{c.id} {c.name}
-                          </span>
-                          <span className="font-mono text-[10px] text-slate-500">{c.durationMs}ms</span>
-                        </div>
-                        <div className="text-[10px] text-slate-700 mt-0.5">{c.details}</div>
-                      </div>
-                    ))}
-                  </div>
-                </div>
-              ) : (
-                <div className="p-6 text-center text-slate-500">
-                  Click &ldquo;Run All 21 Excel Tests&rdquo; to verify workbook creation, loading, 10,000-row import, OOXML ZIP XML parts (styles, CF, DV, tables, charts, named ranges, hyperlinks, page setup, protection), and honest formula deferral.
-                </div>
-              )}
-            </div>
           </div>
         )}
       </div>

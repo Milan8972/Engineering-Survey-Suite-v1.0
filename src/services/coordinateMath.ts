@@ -415,6 +415,199 @@ export function generateChainageStations(
   return stations;
 }
 
+export interface LongitudinalProfilePoint {
+  index: number;
+  chainageMeters: number;
+  chainageLabel: string;
+  easting: number;
+  northing: number;
+  groundElevation: number;
+  segmentLength: number;
+  deltaElevation: number;
+  gradePct: number | null;
+  designElevation: number | null;
+  cutFillDelta: number | null; // Positive = Fill (Design > Ground), Negative = Cut (Design < Ground)
+}
+
+export interface LongitudinalProfileSummary {
+  stationCount: number;
+  startElevation: number;
+  endElevation: number;
+  minElevation: number;
+  maxElevation: number;
+  elevationSpan: number;
+  netElevationChange: number;
+  totalClimb: number;
+  totalDrop: number;
+  maxAbsGradePct: number;
+  hasNonZeroElevation: boolean;
+  totalCutAreaApprox: number;
+  totalFillAreaApprox: number;
+}
+
+export interface LongitudinalProfileOptions {
+  enableDesignLine?: boolean;
+  designStartRl?: number | null;
+  designGradePct?: number | null;
+}
+
+export interface LongitudinalProfileResult {
+  points: LongitudinalProfilePoint[];
+  summary: LongitudinalProfileSummary;
+  yDomain: [number, number];
+}
+
+/**
+ * Compute engineering longitudinal section profile telemetry, segment gradients (%),
+ * optional uniform Design FG line, and trapezoidal cut/fill profile areas from chainage stations.
+ */
+export function computeLongitudinalProfileData(
+  stations: ChainageStation[],
+  options: LongitudinalProfileOptions = {}
+): LongitudinalProfileResult {
+  if (stations.length === 0) {
+    return {
+      points: [],
+      summary: {
+        stationCount: 0,
+        startElevation: 0,
+        endElevation: 0,
+        minElevation: 0,
+        maxElevation: 0,
+        elevationSpan: 0,
+        netElevationChange: 0,
+        totalClimb: 0,
+        totalDrop: 0,
+        maxAbsGradePct: 0,
+        hasNonZeroElevation: false,
+        totalCutAreaApprox: 0,
+        totalFillAreaApprox: 0,
+      },
+      yDomain: [0, 1],
+    };
+  }
+
+  const enableDesignLine = Boolean(options.enableDesignLine);
+  const startCh = stations[0].chainageMeters;
+  const designStartRl =
+    options.designStartRl !== null && options.designStartRl !== undefined && Number.isFinite(options.designStartRl)
+      ? options.designStartRl
+      : stations[0].elevation;
+  const designGradePct =
+    options.designGradePct !== null && options.designGradePct !== undefined && Number.isFinite(options.designGradePct)
+      ? options.designGradePct
+      : 0;
+
+  let minVal = Infinity;
+  let maxVal = -Infinity;
+  let groundMin = Infinity;
+  let groundMax = -Infinity;
+  let totalClimb = 0;
+  let totalDrop = 0;
+  let maxAbsGradePct = 0;
+  let hasNonZeroElevation = false;
+  let totalCutAreaApprox = 0;
+  let totalFillAreaApprox = 0;
+
+  const points: LongitudinalProfilePoint[] = stations.map((st, idx) => {
+    const prev = idx > 0 ? stations[idx - 1] : null;
+    const deltaElevation = prev ? st.elevation - prev.elevation : 0;
+    const segLen = idx === 0 ? 0 : st.segmentLength > 0 ? st.segmentLength : st.chainageMeters - (prev?.chainageMeters ?? st.chainageMeters);
+    const gradePct = prev && segLen > 1e-6 ? (deltaElevation / segLen) * 100 : null;
+
+    if (Math.abs(st.elevation) > 1e-9) {
+      hasNonZeroElevation = true;
+    }
+    if (deltaElevation > 0) totalClimb += deltaElevation;
+    if (deltaElevation < 0) totalDrop += Math.abs(deltaElevation);
+    if (gradePct !== null && Math.abs(gradePct) > maxAbsGradePct) {
+      maxAbsGradePct = Math.abs(gradePct);
+    }
+
+    const designElevation = enableDesignLine
+      ? designStartRl + (st.chainageMeters - startCh) * (designGradePct / 100)
+      : null;
+    const cutFillDelta = designElevation !== null ? designElevation - st.elevation : null;
+
+    groundMin = Math.min(groundMin, st.elevation);
+    groundMax = Math.max(groundMax, st.elevation);
+    minVal = Math.min(minVal, st.elevation);
+    maxVal = Math.max(maxVal, st.elevation);
+    if (designElevation !== null) {
+      minVal = Math.min(minVal, designElevation);
+      maxVal = Math.max(maxVal, designElevation);
+    }
+
+    return {
+      index: st.index,
+      chainageMeters: st.chainageMeters,
+      chainageLabel: st.chainageLabel,
+      easting: st.easting,
+      northing: st.northing,
+      groundElevation: st.elevation,
+      segmentLength: segLen,
+      deltaElevation,
+      gradePct,
+      designElevation,
+      cutFillDelta,
+    };
+  });
+
+  if (enableDesignLine) {
+    for (let i = 1; i < points.length; i++) {
+      const p1 = points[i - 1];
+      const p2 = points[i];
+      const segLen = p2.segmentLength;
+      if (segLen <= 1e-6 || p1.cutFillDelta === null || p2.cutFillDelta === null) continue;
+      const d1 = p1.cutFillDelta;
+      const d2 = p2.cutFillDelta;
+      if (d1 >= 0 && d2 >= 0) {
+        totalFillAreaApprox += 0.5 * (d1 + d2) * segLen;
+      } else if (d1 <= 0 && d2 <= 0) {
+        totalCutAreaApprox += 0.5 * (Math.abs(d1) + Math.abs(d2)) * segLen;
+      } else {
+        const abs1 = Math.abs(d1);
+        const abs2 = Math.abs(d2);
+        const tZero = abs1 / (abs1 + abs2);
+        const len1 = segLen * tZero;
+        const len2 = segLen * (1 - tZero);
+        if (d1 > 0) {
+          totalFillAreaApprox += 0.5 * abs1 * len1;
+          totalCutAreaApprox += 0.5 * abs2 * len2;
+        } else {
+          totalCutAreaApprox += 0.5 * abs1 * len1;
+          totalFillAreaApprox += 0.5 * abs2 * len2;
+        }
+      }
+    }
+  }
+
+  const span = Math.max(0, maxVal - minVal);
+  const pad = span > 0.05 ? Math.max(0.15, span * 0.16) : 0.5;
+  const yMin = Number((minVal - pad).toFixed(3));
+  const yMax = Number((maxVal + pad).toFixed(3));
+
+  return {
+    points,
+    summary: {
+      stationCount: stations.length,
+      startElevation: stations[0].elevation,
+      endElevation: stations[stations.length - 1].elevation,
+      minElevation: groundMin,
+      maxElevation: groundMax,
+      elevationSpan: Math.max(0, groundMax - groundMin),
+      netElevationChange: stations[stations.length - 1].elevation - stations[0].elevation,
+      totalClimb,
+      totalDrop,
+      maxAbsGradePct,
+      hasNonZeroElevation,
+      totalCutAreaApprox,
+      totalFillAreaApprox,
+    },
+    yDomain: [yMin, yMax],
+  };
+}
+
 /**
  * Tool 09: Custom Line Patterns Along Polyline
  * Supports all 6 required patterns:

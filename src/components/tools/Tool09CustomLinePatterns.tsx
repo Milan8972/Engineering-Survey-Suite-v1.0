@@ -1,5 +1,7 @@
 import React, { useEffect, useMemo, useState } from 'react';
 import {
+  ChevronDown,
+  ChevronRight,
   Download,
   EyeOff,
   FileCode2,
@@ -9,7 +11,6 @@ import {
 } from 'lucide-react';
 import { useSuite } from '../../context/SuiteContext';
 import { AutodeskIntegrationManager } from '../../services/autodesk/AutodeskIntegrationManager';
-import { AutoLispIntegrationManager } from '../../services/autolisp/AutoLispIntegrationManager';
 import {
   downloadTextFile,
   generateDxfFromEntities,
@@ -57,6 +58,7 @@ export const Tool09CustomLinePatterns: React.FC = () => {
   const [lateralOffset, setLateralOffset] = useState<number>(0);
   const [direction, setDirection] = useState<'Forward' | 'Reverse'>('Forward');
   const [showPreview, setShowPreview] = useState<boolean>(true);
+  const [showAdvanced, setShowAdvanced] = useState<boolean>(false);
 
   const activePoly = polylines.find((p) => p.id === selectedPolyId) || polylines[0];
 
@@ -75,20 +77,6 @@ export const Tool09CustomLinePatterns: React.FC = () => {
       Boolean(activePoly.closed)
     );
   }, [activePoly, patternType, spacing, patternSize, startDistance, lateralOffset, direction]);
-
-  useEffect(() => {
-    AutoLispIntegrationManager.setToolContext('tool-09', {
-      layer,
-      color,
-      polylinePoints: activePoly?.vertices || [],
-      patternSummary: {
-        patternType,
-        spacing,
-        size: patternSize,
-        lateralOffset,
-      },
-    });
-  }, [activePoly, layer, color, patternType, spacing, patternSize, lateralOffset]);
 
   const buildScr = () =>
     AutodeskIntegrationManager.autocad.polyline.generatePatternScr(patternGeom, {
@@ -128,19 +116,19 @@ export const Tool09CustomLinePatterns: React.FC = () => {
       },
       ents,
       'tool09-pattern',
-      (tx) => {
+      () => {
         addReport({
           toolId: 'tool-09',
           toolName: 'Tool 09 — Custom Line Patterns Along Polyline',
           title: `Applied "${patternType}" Pattern along ${activePoly.name || activePoly.layer}`,
-          summary: `Transaction ${tx.id}: Generated ${patternGeom.elementCount} pattern elements | Spacing: ${spacing} m | Size: ${patternSize} m | Offset: ${lateralOffset} m.`,
+          summary: `Generated ${patternGeom.elementCount} pattern elements | Spacing: ${spacing} m | Size: ${patternSize} m | Offset: ${lateralOffset} m.`,
           recordCount: patternGeom.elementCount,
           status: 'Success',
-          details: [`Adapter: ${tx.apiAdapter} | Layer: ${targetLayer} (${color}) | Direction: ${direction} | Start Distance: ${startDistance} m`],
+          details: [`Layer: ${targetLayer} (${color}) | Direction: ${direction} | Start Distance: ${startDistance} m`],
           outputFile: `${targetLayer}_${patternType.replace(/\s+/g, '_')}.scr`,
         });
 
-        notify('success', 'Pattern Created', `Transaction ${tx.id}: Added ${ents.length} CAD entities (${patternType}) to workspace.`);
+        notify('success', 'Pattern Created', `Added ${ents.length} CAD entities (${patternType}) to workspace.`);
         setCodeModal({
           title: `Custom Line Pattern (${patternType}) — AutoCAD SCR`,
           subtitle: `${patternGeom.elementCount} elements on layer "${targetLayer}"`,
@@ -236,7 +224,7 @@ export const Tool09CustomLinePatterns: React.FC = () => {
                 >
                   {polylines.map((p) => (
                     <option key={p.id} value={p.id}>
-                      {p.name || p.layer} (Handle {p.handle} · {p.vertices?.length} vertices)
+                      {p.name || p.layer} ({p.vertices?.length} vertices)
                     </option>
                   ))}
                 </select>
@@ -273,86 +261,104 @@ export const Tool09CustomLinePatterns: React.FC = () => {
             </div>
 
             <div className="ess-panel">
-              <div className="ess-panel-header px-3 py-1.5 text-xs font-bold">3. Pattern Geometry & Layer Settings</div>
-              <div className="p-3 grid grid-cols-2 gap-2 text-xs">
-                <div>
-                  <label className="block text-[11px] font-semibold text-slate-700">Spacing (m)</label>
-                  <input
-                    type="number"
-                    min="2"
-                    step="5"
-                    value={spacing}
-                    onChange={(e) => setSpacing(Math.max(1, parseFloat(e.target.value) || 20))}
-                    className="ess-input w-full font-mono text-xs"
-                  />
+              <div className="ess-panel-header px-3 py-1.5 text-xs font-bold">3. Pattern Geometry &amp; Layer Settings</div>
+              <div className="p-3 space-y-2.5 text-xs">
+                <div className="grid grid-cols-2 gap-2">
+                  <div>
+                    <label className="block text-[11px] font-semibold text-slate-700">Spacing (m)</label>
+                    <input
+                      type="number"
+                      min="2"
+                      step="5"
+                      value={spacing}
+                      onChange={(e) => setSpacing(Math.max(1, parseFloat(e.target.value) || 20))}
+                      className="ess-input w-full font-mono text-xs"
+                    />
+                  </div>
+                  <div>
+                    <label className="block text-[11px] font-semibold text-slate-700">Pattern Size (m)</label>
+                    <input
+                      type="number"
+                      min="1"
+                      step="1"
+                      value={patternSize}
+                      onChange={(e) => setPatternSize(Math.max(0.5, parseFloat(e.target.value) || 8))}
+                      className="ess-input w-full font-mono text-xs"
+                    />
+                  </div>
+                  <div>
+                    <label className="block text-[11px] font-semibold text-slate-700">Target Layer</label>
+                    <input type="text" value={layer} onChange={(e) => setLayer(e.target.value)} className="ess-input w-full font-mono text-xs" />
+                  </div>
+                  <div>
+                    <label className="block text-[11px] font-semibold text-slate-700">Color</label>
+                    <select value={color} onChange={(e) => setColor(e.target.value as CadColorName)} className="ess-input w-full text-xs">
+                      {(Object.keys(CAD_COLOR_MAP) as CadColorName[]).map((c) => (
+                        <option key={c} value={c}>
+                          {c}
+                        </option>
+                      ))}
+                    </select>
+                  </div>
                 </div>
-                <div>
-                  <label className="block text-[11px] font-semibold text-slate-700">Pattern Size (m)</label>
-                  <input
-                    type="number"
-                    min="1"
-                    step="1"
-                    value={patternSize}
-                    onChange={(e) => setPatternSize(Math.max(0.5, parseFloat(e.target.value) || 8))}
-                    className="ess-input w-full font-mono text-xs"
-                  />
-                </div>
-                <div>
-                  <label className="block text-[11px] font-semibold text-slate-700">Start Distance (m)</label>
-                  <input
-                    type="number"
-                    min="0"
-                    step="5"
-                    value={startDistance}
-                    onChange={(e) => setStartDistance(Math.max(0, parseFloat(e.target.value) || 0))}
-                    className="ess-input w-full font-mono text-xs"
-                  />
-                </div>
-                <div>
-                  <label className="block text-[11px] font-semibold text-slate-700">Lateral Offset (m)</label>
-                  <input
-                    type="number"
-                    step="1"
-                    value={lateralOffset}
-                    onChange={(e) => setLateralOffset(parseFloat(e.target.value) || 0)}
-                    className="ess-input w-full font-mono text-xs"
-                  />
-                </div>
-                <div>
-                  <label className="block text-[11px] font-semibold text-slate-700">Line Width (mm)</label>
-                  <input
-                    type="number"
-                    step="0.05"
-                    min="0.1"
-                    value={lineWidth}
-                    onChange={(e) => setLineWidth(parseFloat(e.target.value) || 0.3)}
-                    className="ess-input w-full font-mono text-xs"
-                  />
-                </div>
-                <div>
-                  <label className="block text-[11px] font-semibold text-slate-700">Direction</label>
-                  <select
-                    value={direction}
-                    onChange={(e) => setDirection(e.target.value as 'Forward' | 'Reverse')}
-                    className="ess-input w-full text-xs"
+
+                <div className="pt-1 border-t border-slate-200">
+                  <button
+                    type="button"
+                    onClick={() => setShowAdvanced((v) => !v)}
+                    className="flex items-center gap-1 text-[11px] font-semibold text-blue-800 hover:underline"
                   >
-                    <option value="Forward">Forward (Start → End)</option>
-                    <option value="Reverse">Reverse (End → Start)</option>
-                  </select>
-                </div>
-                <div>
-                  <label className="block text-[11px] font-semibold text-slate-700">Target Layer</label>
-                  <input type="text" value={layer} onChange={(e) => setLayer(e.target.value)} className="ess-input w-full font-mono text-xs" />
-                </div>
-                <div>
-                  <label className="block text-[11px] font-semibold text-slate-700">Color</label>
-                  <select value={color} onChange={(e) => setColor(e.target.value as CadColorName)} className="ess-input w-full text-xs">
-                    {(Object.keys(CAD_COLOR_MAP) as CadColorName[]).map((c) => (
-                      <option key={c} value={c}>
-                        {c}
-                      </option>
-                    ))}
-                  </select>
+                    {showAdvanced ? <ChevronDown className="w-3.5 h-3.5" /> : <ChevronRight className="w-3.5 h-3.5" />}
+                    Advanced Pattern Options
+                  </button>
+
+                  {showAdvanced && (
+                    <div className="mt-2 grid grid-cols-2 gap-2">
+                      <div>
+                        <label className="block text-[11px] font-semibold text-slate-700">Start Distance (m)</label>
+                        <input
+                          type="number"
+                          min="0"
+                          step="5"
+                          value={startDistance}
+                          onChange={(e) => setStartDistance(Math.max(0, parseFloat(e.target.value) || 0))}
+                          className="ess-input w-full font-mono text-xs"
+                        />
+                      </div>
+                      <div>
+                        <label className="block text-[11px] font-semibold text-slate-700">Lateral Offset (m)</label>
+                        <input
+                          type="number"
+                          step="1"
+                          value={lateralOffset}
+                          onChange={(e) => setLateralOffset(parseFloat(e.target.value) || 0)}
+                          className="ess-input w-full font-mono text-xs"
+                        />
+                      </div>
+                      <div>
+                        <label className="block text-[11px] font-semibold text-slate-700">Line Width (mm)</label>
+                        <input
+                          type="number"
+                          step="0.05"
+                          min="0.1"
+                          value={lineWidth}
+                          onChange={(e) => setLineWidth(parseFloat(e.target.value) || 0.3)}
+                          className="ess-input w-full font-mono text-xs"
+                        />
+                      </div>
+                      <div>
+                        <label className="block text-[11px] font-semibold text-slate-700">Direction</label>
+                        <select
+                          value={direction}
+                          onChange={(e) => setDirection(e.target.value as 'Forward' | 'Reverse')}
+                          className="ess-input w-full text-xs"
+                        >
+                          <option value="Forward">Forward (Start → End)</option>
+                          <option value="Reverse">Reverse (End → Start)</option>
+                        </select>
+                      </div>
+                    </div>
+                  )}
                 </div>
               </div>
             </div>

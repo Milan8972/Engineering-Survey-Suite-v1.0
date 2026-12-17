@@ -8,22 +8,16 @@ export type ToolId =
   | 'tool-07'
   | 'tool-08'
   | 'tool-09'
-  | 'tool-10'
-  | 'tool-11'
-  | 'tool-12'
-  | 'tool-13';
+  | 'tool-10';
 
 export type AppRoute =
   | 'dashboard'
+  | 'cad-workspace'
   | 'bulk-processing'
   | 'autodesk-status'
-  | 'autolisp-manager'
   | 'excel-workspace'
   | 'import-export'
-  | 'build-status'
   | 'all-tools'
-  | 'favorites'
-  | 'recent'
   | 'reports'
   | 'settings'
   | ToolId;
@@ -51,12 +45,12 @@ export const CAD_COLOR_MAP: Record<CadColorName, { hex: string; aci: number }> =
 
 export interface ToolDefinition {
   id: ToolId;
-  number: string; // '01' .. '13'
+  number: string; // '01' .. '10'
   name: string;
   shortName: string;
   subtitle: string;
   cardDescription: string;
-  category: 'AutoCAD' | 'Survey' | 'GIS' | 'Excel' | 'Project';
+  category: 'AutoCAD' | 'Survey' | 'GIS' | 'Excel';
   badgeBg: string;
   buttonGradient: string;
   helpSummary: string;
@@ -140,6 +134,7 @@ export interface SuiteSettings {
   confirmDestructiveActions: boolean;
   autoSaveReports: boolean;
   unitLabel: 'm';
+  theme?: 'dark' | 'light';
 }
 
 export interface ToastMessage {

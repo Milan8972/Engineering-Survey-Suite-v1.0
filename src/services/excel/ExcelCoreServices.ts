@@ -248,6 +248,152 @@ export const ExcelWorkbookService = {
     return this.recalculateAll({ ...wb, dirty: true, sheets: updatedSheets });
   },
 
+  /**
+   * High-speed O(N) multi-cell / multi-row bulk setter for pasting 10,000+ rows from Excel or clearing blocks.
+   */
+  setCellBlock(
+    wb: ExcelWorkbookModel,
+    sheetId: string,
+    startRow: number,
+    startCol: number,
+    matrix: string[][]
+  ): ExcelWorkbookModel {
+    if (matrix.length === 0) return wb;
+    let maxRowWritten = startRow;
+    let maxColWritten = startCol;
+    const updatedSheets = wb.sheets.map((s) => {
+      if (s.id !== sheetId) return s;
+      const nextCells = { ...s.cells };
+      for (let rOff = 0; rOff < matrix.length; rOff++) {
+        const r = startRow + rOff;
+        if (r > maxRowWritten) maxRowWritten = r;
+        const rowArr = matrix[rOff];
+        for (let cOff = 0; cOff < rowArr.length; cOff++) {
+          const c = startCol + cOff;
+          if (c > maxColWritten) maxColWritten = c;
+          const rawInput = rowArr[cOff] ?? '';
+          const trimmed = rawInput.trim();
+          const isFormula = trimmed.startsWith('=');
+          const key = cellKey(r, c);
+          const prev = nextCells[key];
+          if (rawInput === '' && !prev?.style) {
+            delete nextCells[key];
+          } else if (!isFormula) {
+            nextCells[key] = {
+              ...prev,
+              rawInput,
+              value: parseScalarValue(rawInput),
+              formula: undefined,
+              formulaStatus: 'none',
+              formulaMessage: undefined,
+            };
+          } else {
+            nextCells[key] = {
+              ...prev,
+              rawInput,
+              formula: trimmed,
+              value: null,
+              formulaStatus: 'deferred',
+            };
+          }
+        }
+      }
+      return {
+        ...s,
+        rowCount: Math.max(s.rowCount, maxRowWritten + 10),
+        colCount: Math.max(s.colCount, maxColWritten + 2),
+        cells: nextCells,
+      };
+    });
+    return this.recalculateAll({ ...wb, dirty: true, sheets: updatedSheets });
+  },
+
+  clearRange(
+    wb: ExcelWorkbookModel,
+    sheetId: string,
+    r1: number,
+    c1: number,
+    r2: number,
+    c2: number
+  ): ExcelWorkbookModel {
+    const rMin = Math.min(r1, r2);
+    const rMax = Math.max(r1, r2);
+    const cMin = Math.min(c1, c2);
+    const cMax = Math.max(c1, c2);
+    const updatedSheets = wb.sheets.map((s) => {
+      if (s.id !== sheetId) return s;
+      const nextCells = { ...s.cells };
+      for (const k of Object.keys(nextCells)) {
+        const comma = k.indexOf(',');
+        const r = Number(k.slice(0, comma));
+        const c = Number(k.slice(comma + 1));
+        if (r >= rMin && r <= rMax && c >= cMin && c <= cMax) {
+          const prev = nextCells[k];
+          if (prev?.style) {
+            nextCells[k] = { ...prev, rawInput: '', value: '', formula: undefined, formulaStatus: 'none', formulaMessage: undefined };
+          } else {
+            delete nextCells[k];
+          }
+        }
+      }
+      return { ...s, cells: nextCells };
+    });
+    return this.recalculateAll({ ...wb, dirty: true, sheets: updatedSheets });
+  },
+
+  insertColumn(wb: ExcelWorkbookModel, sheetId: string, colIdx: number, headerTitle = 'Custom Column'): ExcelWorkbookModel {
+    const updatedSheets = wb.sheets.map((s) => {
+      if (s.id !== sheetId) return s;
+      const shifted: Record<string, ExcelCellModel> = {};
+      for (const [k, cell] of Object.entries(s.cells)) {
+        const [r, c] = k.split(',').map(Number);
+        shifted[cellKey(r, c >= colIdx ? c + 1 : c)] = cell;
+      }
+      shifted[cellKey(0, colIdx)] = {
+        rawInput: headerTitle,
+        value: headerTitle,
+        formulaStatus: 'none',
+        style: {
+          bold: true,
+          fontColor: '#F5F7FA',
+          fillColor: '#134B96',
+          hAlign: 'left',
+          borderStyle: 'thin',
+          borderColor: '#34495C',
+        },
+      };
+      const nextWidths: Record<number, number> = {};
+      for (const [k, w] of Object.entries(s.colWidths)) {
+        const c = Number(k);
+        nextWidths[c >= colIdx ? c + 1 : c] = w;
+      }
+      nextWidths[colIdx] = 15;
+      return { ...s, colCount: s.colCount + 1, colWidths: nextWidths, cells: shifted };
+    });
+    return this.recalculateAll({ ...wb, dirty: true, sheets: updatedSheets });
+  },
+
+  deleteColumn(wb: ExcelWorkbookModel, sheetId: string, colIdx: number): ExcelWorkbookModel {
+    const updatedSheets = wb.sheets.map((s) => {
+      if (s.id !== sheetId) return s;
+      if (s.colCount <= 1) return s;
+      const shifted: Record<string, ExcelCellModel> = {};
+      for (const [k, cell] of Object.entries(s.cells)) {
+        const [r, c] = k.split(',').map(Number);
+        if (c === colIdx) continue;
+        shifted[cellKey(r, c > colIdx ? c - 1 : c)] = cell;
+      }
+      const nextWidths: Record<number, number> = {};
+      for (const [k, w] of Object.entries(s.colWidths)) {
+        const c = Number(k);
+        if (c === colIdx) continue;
+        nextWidths[c > colIdx ? c - 1 : c] = w;
+      }
+      return { ...s, colCount: Math.max(1, s.colCount - 1), colWidths: nextWidths, cells: shifted };
+    });
+    return this.recalculateAll({ ...wb, dirty: true, sheets: updatedSheets });
+  },
+
   populateMatrix(
     sheet: ExcelWorksheetModel,
     headers: string[],
@@ -1279,13 +1425,34 @@ export const ExcelPerformanceService = {
         sheet = ExcelWorkbookService.populateMatrix(sheet, headers, slice);
         wb.sheets.push(sheet);
         wbRowCount += slice.length;
+        const elapsedSec = Math.max(0.001, (performance.now() - start) / 1000);
+        const exportedSoFar = sliceEnd;
         options.onProgress?.(
           Math.round(((ch + 1) / chunksNeeded) * 80),
-          `Formatted worksheet ${ch + 1}/${chunksNeeded} (${slice.length.toLocaleString()} rows)`
+          `Formatted worksheet ${ch + 1}/${chunksNeeded} (${slice.length.toLocaleString()} rows)`,
+          {
+            processed: exportedSoFar,
+            total: totalRows,
+            ratePerSec: Math.round(exportedSoFar / elapsedSec),
+            chunkIndex: ch + 1,
+            chunkCount: chunksNeeded,
+            stage: 'Format Worksheet Chunks',
+          }
         );
         await this.yieldChunk();
       }
       wb.activeSheetId = wb.sheets[0].id;
+      options.onProgress?.(
+        85,
+        `Compressing OOXML workbook package (${wbRowCount.toLocaleString()} rows)...`,
+        {
+          processed: totalRows,
+          total: totalRows,
+          chunkIndex: chunksNeeded,
+          chunkCount: chunksNeeded,
+          stage: 'Compress OOXML Package',
+        }
+      );
       const blob = await ExcelOoxmlPackageService.buildXlsxBlob(wb);
       artifacts.push({
         fileName: wbName,
@@ -1299,7 +1466,15 @@ export const ExcelPerformanceService = {
         durationMs: Math.round(performance.now() - start),
       });
     }
-    options.onProgress?.(100, `Export complete (${totalRows.toLocaleString()} rows preserved).`);
+    const finalElapsedSec = Math.max(0.001, (performance.now() - start) / 1000);
+    options.onProgress?.(100, `Export complete (${totalRows.toLocaleString()} rows preserved).`, {
+      processed: totalRows,
+      total: totalRows,
+      ratePerSec: Math.round(totalRows / finalElapsedSec),
+      chunkIndex: chunksNeeded,
+      chunkCount: chunksNeeded,
+      stage: 'Compress OOXML Package',
+    });
     return artifacts;
   },
 };
@@ -1373,7 +1548,17 @@ export const ExcelImportService = {
           matrix.push(line.split(delim));
         }
         if (i % 5000 === 0 && i > 0) {
-          options.onProgress?.(Math.min(55, 15 + Math.round((i / lines.length) * 40)), `Parsed ${i.toLocaleString()} lines...`);
+          const elapsedSec = Math.max(0.001, (performance.now() - start) / 1000);
+          options.onProgress?.(
+            Math.min(55, 15 + Math.round((i / lines.length) * 40)),
+            `Parsed ${i.toLocaleString()} / ${lines.length.toLocaleString()} CSV lines...`,
+            {
+              processed: i,
+              total: lines.length,
+              ratePerSec: Math.round(i / elapsedSec),
+              stage: 'Read & Decode File',
+            }
+          );
           await ExcelPerformanceService.yieldChunk();
         }
       }
@@ -1492,9 +1677,17 @@ export const ExcelImportService = {
         }
         outRow++;
         if (r % 2500 === 0) {
+          const totalRowsEstimate = Math.max(1, matrix.length - startIdx0);
+          const elapsedSec = Math.max(0.001, (performance.now() - start) / 1000);
           options.onProgress?.(
             Math.min(95, 55 + Math.round((r / Math.max(1, matrix.length)) * 40)),
-            `Loading ${sName}: ${outRow.toLocaleString()} rows...`
+            `Indexing ${sName}: ${outRow.toLocaleString()} / ${totalRowsEstimate.toLocaleString()} rows...`,
+            {
+              processed: outRow - 1,
+              total: totalRowsEstimate,
+              ratePerSec: Math.round((outRow - 1) / elapsedSec),
+              stage: 'Build Sheet Matrix & Index',
+            }
           );
           await ExcelPerformanceService.yieldChunk();
         }
@@ -1527,7 +1720,13 @@ export const ExcelImportService = {
     recalced.dirty = false;
     recalced.importWarnings = warnings;
     recalced.activeSheetId = recalced.sheets.find((s) => s.name === selectedSheetName)?.id || recalced.sheets[0].id;
-    options.onProgress?.(100, `Imported ${totalRowsImported.toLocaleString()} rows cleanly.`);
+    const totalSec = Math.max(0.001, (performance.now() - start) / 1000);
+    options.onProgress?.(100, `Imported ${totalRowsImported.toLocaleString()} rows cleanly.`, {
+      processed: totalRowsImported,
+      total: totalRowsImported,
+      ratePerSec: Math.round(totalRowsImported / totalSec),
+      stage: 'Build Sheet Matrix & Index',
+    });
 
     return {
       workbook: recalced,

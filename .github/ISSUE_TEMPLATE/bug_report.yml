@@ -1,5 +1,5 @@
 name: Bug Report
-description: Report a bug in Engineering Survey Suite (Tools 01-13, Excel, Autodesk, AutoLISP, or Build)
+description: Report a bug in Engineering Survey Suite (Tools 01-10, Excel, Autodesk, or Build)
 title: "[Bug]: "
 labels: ["bug", "triage"]
 body:
@@ -8,12 +8,8 @@ body:
     attributes:
       label: Affected Module
       options:
-        - Tool 01-10 (CAD / Survey / GIS Tools)
-        - Tool 11 (Auto Level Fly Levelling)
-        - Tool 12 (Project Manager)
-        - Tool 13 (Survey Data Validator)
+        - Tool 01-10 (CAD / Survey / GIS / Alignment Tools)
         - Central Autodesk / Civil 3D Integration
-        - Central AutoLISP (.LSP) Engine
         - Central Microsoft Excel Studio
         - Build / CI/CD / Windows Package
     validations:

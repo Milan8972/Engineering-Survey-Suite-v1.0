@@ -13,10 +13,11 @@ export const DEFAULT_SETTINGS: SuiteSettings = {
   confirmDestructiveActions: true,
   autoSaveReports: true,
   unitLabel: 'm',
+  theme: 'dark',
 };
 
 /**
- * Engineering Survey Suite Tools (01 - 13).
+ * Engineering Survey Suite Tools (01 - 10).
  */
 export const TOOLS_CATALOG: ToolDefinition[] = [
   {
@@ -24,14 +25,14 @@ export const TOOLS_CATALOG: ToolDefinition[] = [
     number: '01',
     name: 'AutoCAD Text Plotter',
     shortName: 'Text Plotter',
-    subtitle: 'Plot text from Excel/CSV to AutoCAD at given coordinates',
-    cardDescription: 'Plot text from Excel/CSV to AutoCAD at given coordinates.',
+    subtitle: 'Plot text from Integrated Data Sheet or pasted coordinates to AutoCAD',
+    cardDescription: 'Plot text from Data Sheet or pasted coordinates to AutoCAD.',
     category: 'AutoCAD',
     badgeBg: 'bg-[#7c3aed]',
     buttonGradient: 'from-[#8847e8] to-[#5d20b8]',
-    helpSummary: 'Imports Easting/Northing/Text records from XLSX or CSV, detects duplicate coordinates and labels, previews plotted labels, and generates AutoCAD SCR scripts & DXF files.',
+    helpSummary: 'Reads Easting/Northing/Text records directly from the integrated Excel-style Data Sheet or clipboard paste, detects duplicate coordinates and labels, previews plotted labels, and generates AutoCAD SCR scripts & DXF files.',
     helpSteps: [
-      'Import an Excel/CSV file or add coordinate rows manually.',
+      'Enter coordinates manually in the Data Sheet, paste directly from Microsoft Excel, or add rows.',
       'Map Easting (X), Northing (Y), Text/Point ID, and optional Elevation (Z) columns.',
       'Configure Text Height, Rotation, Style, Layer, and Color.',
       'Inspect duplicate warnings and AutoCAD Plot Preview, then generate SCR/DXF or plot to the CAD Workspace.',
@@ -42,14 +43,14 @@ export const TOOLS_CATALOG: ToolDefinition[] = [
     number: '02',
     name: 'AutoCAD Polyline Creator',
     shortName: 'Polyline Creator',
-    subtitle: 'Create Polyline in AutoCAD from Coordinate Data (Excel / CSV / Manual)',
-    cardDescription: 'Create polyline in AutoCAD from coordinate data (Excel/CSV).',
+    subtitle: 'Create Polyline in AutoCAD from Coordinate Data (Data Sheet / Paste / Manual)',
+    cardDescription: 'Create polyline in AutoCAD from coordinate data (Data Sheet / Paste).',
     category: 'AutoCAD',
     badgeBg: 'bg-[#1d63d8]',
     buttonGradient: 'from-[#287ae6] to-[#124aa3]',
-    helpSummary: 'Builds 2D or 3D open/closed polylines from survey vertices with reordering, optional vertex markers, Point ID text, and length/area summaries.',
+    helpSummary: 'Builds 2D or 3D open/closed polylines from survey vertices entered or pasted via the integrated Data Sheet, manual rows, or CAD Workspace vertices.',
     helpSteps: [
-      'Enter coordinates manually, import Excel/CSV, or pick vertices from the CAD Workspace.',
+      'Enter coordinates manually, paste from Excel, pull from the Data Sheet, or pick vertices from the CAD Workspace.',
       'Reorder, edit, or delete vertices as needed.',
       'Choose 2D or 3D Polyline, Open or Closed, and configure Layer, Color, Linetype, and Lineweight.',
       'Click Create Polyline to add to the CAD Workspace and export SCR/DXF.',
@@ -67,10 +68,10 @@ export const TOOLS_CATALOG: ToolDefinition[] = [
     buttonGradient: 'from-[#25ad3c] to-[#0f7021]',
     helpSummary: 'Computes exact 2D horizontal distance between survey coordinate pairs using ΔE = E2 - E1, ΔN = N2 - N1, and Distance = SQRT(ΔE² + ΔN²).',
     helpSteps: [
-      'Enter Point 1 and Point 2 Easting/Northing or import multiple point pairs from Excel/CSV.',
+      'Enter Point 1 and Point 2 Easting/Northing, load from the Data Sheet, or paste multiple point pairs from Excel.',
       'Use Swap Points to reverse Point 1 and Point 2 instantly.',
       'Click Calculate to validate coordinates and compute ΔE, ΔN, and horizontal distance.',
-      'Export the full calculation table to Excel.',
+      'Export the full calculation table to Excel or PDF.',
     ],
     limitations: 'Calculates 2D horizontal distance only per engineering specification (no bearing, azimuth, or area calculations).',
   },
@@ -88,8 +89,8 @@ export const TOOLS_CATALOG: ToolDefinition[] = [
     helpSteps: [
       'Select conversion direction (UTM → Lat/Long or Lat/Long → UTM).',
       'Specify UTM Zone (1–60) and Hemisphere (N/S); Datum is explicitly WGS84 (EPSG:4326 / EPSG:326xx / 327xx).',
-      'Enter coordinates manually or batch-import Excel/CSV.',
-      'Click Convert and export validated results to Excel or CSV.',
+      'Enter coordinates manually, load from the Data Sheet, or paste batches directly from Excel.',
+      'Click Convert and export validated results to Excel, CSV, or PDF.',
     ],
     limitations: 'Uses WGS84 ellipsoid exclusively. Local grid datums require explicit datum transformation parameters and are never silently assumed.',
   },
@@ -103,9 +104,9 @@ export const TOOLS_CATALOG: ToolDefinition[] = [
     category: 'GIS',
     badgeBg: 'bg-[#6528d7]',
     buttonGradient: 'from-[#7d3fe8] to-[#4c1ba8]',
-    helpSummary: 'Converts Excel/CSV and CAD DXF coordinates to KML/KMZ, extracts KML/KMZ back to Excel, and converts directly between KML and ZIP-compressed KMZ.',
+    helpSummary: 'Converts Data Sheet / pasted coordinates and CAD DXF coordinates to KML/KMZ, extracts KML/KMZ back to Excel, and converts directly between KML and ZIP-compressed KMZ.',
     helpSteps: [
-      'Choose one of the 5 conversion modes (Excel→KML/KMZ, DXF→KML/KMZ, KML/KMZ→Excel, KML→KMZ, KMZ→KML).',
+      'Choose one of the 5 conversion modes (Data Sheet→KML/KMZ, DXF→KML/KMZ, KML/KMZ→Excel, KML→KMZ, KMZ→KML).',
       'Ensure coordinates are WGS84 Lat/Lon or enable automatic WGS84 UTM → Lat/Lon transformation.',
       'Configure Point, Line, and Polygon styles and inspect the interactive geographic preview.',
       'Generate and download genuine .kml or compressed .kmz output.',
@@ -203,65 +204,6 @@ export const TOOLS_CATALOG: ToolDefinition[] = [
       'Configure precision and included fields (Layer Name, Entity Type, Elevation Z, Handle, Separate Sheet Per Layer).',
       'Inspect the Layer Summary table and extracted coordinate preview.',
       'Click Export to Excel to download the multi-sheet workbook or View Report.',
-    ],
-  },
-  {
-    id: 'tool-11',
-    number: '11',
-    name: 'Auto Level Fly Levelling',
-    shortName: 'Auto Level & Adj.',
-    subtitle: 'Differential & Fly Levelling Field Book (HI / Rise & Fall / Closure Adjustment)',
-    cardDescription: 'Auto Level field book: HI, Rise/Fall, arithmetic checks & fly levelling adjustment.',
-    category: 'Survey',
-    badgeBg: 'bg-[#0284c7]',
-    buttonGradient: 'from-[#0ea5e9] to-[#0369a1]',
-    helpSummary:
-      'Computes optical/automatic level differential and fly levelling field books using both Height of Instrument (HI) and Rise & Fall methods, runs 3-part arithmetic checks, evaluates ±12√K / ±20√K / custom closure tolerances, and adjusts RLs across 4 adjustment methods with 7-sheet Excel export.',
-    helpSteps: [
-      'Enter field-book observations (Station, BS, IS, FS, Distance, Remarks) or import an Excel/CSV level book.',
-      'Set Starting BM RL, Known Closing BM RL, Tolerance Standard (±12√K, ±20√K, or Custom), and Adjustment Method.',
-      'Review automatic validation, HI & Rise/Fall Reduced Levels, and 3-part arithmetic verification (ΣBS − ΣFS = ΣRise − ΣFall = Last RL − First RL).',
-      'Inspect Fly Levelling Closure, choose an Adjustment Method, preview the Elevation/HI profile, and export the 7-sheet Excel Field Book.',
-    ],
-    limitations:
-      'Conventional Auto Level staff observations only (BS, IS, FS, distances). No GPS coordinates, Total Station traverse observations, or bearing/azimuth calculations.',
-  },
-  {
-    id: 'tool-12',
-    number: '12',
-    name: 'Project Manager',
-    shortName: 'Project Manager',
-    subtitle: 'Engineering project dashboard, standardized folder tree, file tracking & CAD/Civil 3D links',
-    cardDescription: 'Manage road/survey projects, folder structures, files, JSON backup & CAD links.',
-    category: 'Project',
-    badgeBg: 'bg-[#0f766e]',
-    buttonGradient: 'from-[#14b8a6] to-[#0f766e]',
-    helpSummary:
-      'Manages engineering survey & highway projects with unique ID validation, automatic 01_Input–05_Backup folder creation, multi-format file version tracking, AutoCAD & Civil 3D drawing attachments, JSON backup/recovery, and active project context integration across Tools 01–13.',
-    helpSteps: [
-      'Create a new engineering project or open an existing Active, Completed, or Archived project.',
-      'Configure General, Road/Highway, Survey CRS/Units, and Date metadata with duplicate ID validation.',
-      'Browse and customize the 01_Input / 02_Working / 03_Output / 04_Reports / 05_Backup folder structure and export the Project ZIP.',
-      'Manage project files, verify missing/duplicate files, attach AutoCAD/Civil 3D drawings, and activate the project for Tools 01–13.',
-    ],
-  },
-  {
-    id: 'tool-13',
-    number: '13',
-    name: 'Survey Data Validator',
-    shortName: 'Data Validator',
-    subtitle: 'Pre-engineering QC for coordinates, elevations, sequences, CRS bounds & CAD/Civil 3D data',
-    cardDescription: 'Validate Excel/CSV/CAD/Civil 3D survey data, edit safely & export 7-sheet QC reports.',
-    category: 'Survey',
-    badgeBg: 'bg-[#b45309]',
-    buttonGradient: 'from-[#d97706] to-[#92400e]',
-    helpSummary:
-      'Audits field survey datasets (XLSX, CSV, TXT, AutoCAD DXF, Civil 3D COGO, LandXML) with configurable column mapping, CRS-aware range checks, duplicate/outlier/elevation/sequence diagnostics, immutable original value preservation, correction audit logs, and 7-sheet Excel validation workbooks.',
-    helpSteps: [
-      'Import Excel/CSV/TXT, LandXML, AutoCAD extracted coordinates, or Civil 3D COGO points.',
-      'Map source columns to internal engineering fields and set CRS/Survey validation thresholds.',
-      'Review Valid (Green), Warning (Yellow), and Error (Red) records, then correct editable cells with tracked reasons.',
-      'Export Clean XLSX/CSV/TXT, 7-sheet Validation Workbooks, or transfer approved clean data to Tools 01–12 and CAD/Civil 3D.',
     ],
   },
 ];

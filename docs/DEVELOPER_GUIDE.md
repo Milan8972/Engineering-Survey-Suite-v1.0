@@ -2,11 +2,10 @@
 
 ## 1. Repository Layout (Adapted to Active TypeScript/Vite Workspace)
 - `.github/workflows/` — `windows-ci.yml`, `windows-release.yml`, `windows-installer.yml`, `security-audit.yml`
-- `src/components/tools/` — Exact 13 numbered tool modules (`Tool01TextPlotter` through `Tool13SurveyValidator`)
-- `src/components/central/` — `AutodeskIntegrationStatusView`, `AutoLispManagerView`, `ExcelWorkspaceView`, `CentralImportExportView`, `BuildStatusDashboardView`
+- `src/components/tools/` — Exact 10 numbered tool modules (`Tool01TextPlotter` through `Tool10LayerWiseExport`)
+- `src/components/central/` — `AutodeskIntegrationStatusView`, `ExcelWorkspaceView`, `CentralImportExportView`, `BuildStatusDashboardView`
 - `src/services/autodesk/` — Central Autodesk & Civil 3D services + CRS/Units + Transaction/Logging
-- `src/services/autolisp/` — Central `.LSP` generation, syntax validation, safe load/execution, error handling
-- `src/services/excel/` — Central OOXML `.xlsx` engine (19 services, 17 templates, 21-point verification suite)
+- `src/services/excel/` — Central OOXML `.xlsx` engine (19 services, 11 templates, 21-point verification suite)
 - `tests/` — Automated Node/TSX unit & mock integration suites
 - `scripts/` — Structure validation, Autodesk compatibility audit, build status generator, Windows x64 packager
 - `installers/` — Inno Setup (`.iss`) and WiX (`.wxs`) installer definitions
@@ -14,11 +13,11 @@
 ## 2. Build & Verification Commands
 ```bash
 npm ci
-npm run verify:repo       # Checks 13 tools, Excel/Autodesk/AutoLISP core files, and version sync
-npm run verify:autodesk   # Audits Autodesk adapters, AutoLISP registry, and confirms CI isolation
+npm run verify:repo       # Checks 10 tools, Excel/Autodesk core files, and version sync
+npm run verify:autodesk   # Audits Autodesk & Civil 3D adapters and confirms CI isolation
 npm run lint              # Runs tsc --noEmit
 npm run build             # Builds optimized production assets into dist/
-npm test                  # Runs all unit + Excel 10K/25K/50K + mock Autodesk/AutoLISP tests
+npm test                  # Runs all unit + Excel 10K/25K/50K + mock Autodesk tests
 npm run build:status      # Generates public/build-status.json from actual run outputs
 npm run package:win64     # Creates Windows x64 ZIP package + SHA256SUMS.txt in dist-release/
 ```

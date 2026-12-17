@@ -1,12 +1,13 @@
-import React, { useEffect, useMemo, useRef, useState } from 'react';
+import React, { useEffect, useMemo, useState } from 'react';
 import {
   ArrowDown,
   ArrowUp,
   CheckCircle2,
+  ChevronDown,
+  ChevronRight,
   Download,
   FileCode2,
   FileSpreadsheet,
-  FolderOpen,
   Layers,
   Play,
   Plus,
@@ -17,20 +18,18 @@ import {
 import { useSuite } from '../../context/SuiteContext';
 import { SAMPLE_POLYLINE_VERTICES } from '../../data/toolsCatalog';
 import { AutodeskIntegrationManager } from '../../services/autodesk/AutodeskIntegrationManager';
-import { AutoLispIntegrationManager } from '../../services/autolisp/AutoLispIntegrationManager';
-import { CSVExportService, ExcelExportService, ExcelImportService } from '../../services/autodesk/CentralImportExportService';
+import { CSVExportService, ExcelExportService } from '../../services/autodesk/CentralImportExportService';
 import {
   downloadTextFile,
   generateDxfFromEntities,
   nextCadHandle,
 } from '../../services/cadService';
 import { computePolygonArea, computePolylineLength2D } from '../../services/coordinateMath';
-import {
-  guessColumn,
-} from '../../services/excelService';
+import { SurveySheetBridge } from '../../services/excel';
 import { CAD_COLOR_MAP, CadColorName, CadEntity } from '../../types/survey';
 import { ActiveProjectBar } from '../ActiveProjectBar';
 import { CadCanvas } from '../CadCanvas';
+import { SpreadsheetDataConnector } from '../SpreadsheetDataConnector';
 import { ToolHeaderBanner } from '../ToolHeaderBanner';
 
 interface PolyVertexRow {
@@ -54,9 +53,7 @@ export const Tool02PolylineCreator: React.FC = () => {
     setCodeModal,
   } = useSuite();
 
-  const fileInputRef = useRef<HTMLInputElement | null>(null);
-
-  const [inputMode, setInputMode] = useState<'manual' | 'excel' | 'cad'>('manual');
+  const [inputMode, setInputMode] = useState<'manual' | 'sheet' | 'cad'>('manual');
   const [coordFormat, setCoordFormat] = useState<'EN' | 'NE'>('EN');
   const [rows, setRows] = useState<PolyVertexRow[]>(() =>
     SAMPLE_POLYLINE_VERTICES.map((v) => ({
@@ -89,24 +86,7 @@ export const Tool02PolylineCreator: React.FC = () => {
   const [color, setColor] = useState<CadColorName>(saved?.color || 'Yellow');
   const [linetype, setLinetype] = useState<string>(saved?.linetype || 'Continuous');
   const [lineweight, setLineweight] = useState<string>(saved?.lineweight || '0.30 mm');
-
-  useEffect(() => {
-    const pts = rows
-      .map((r) => {
-        const a = parseFloat(r.easting);
-        const b = parseFloat(r.northing);
-        const z = parseFloat(r.elevation) || 0;
-        if (!Number.isFinite(a) || !Number.isFinite(b)) return null;
-        return coordFormat === 'EN' ? { x: a, y: b, z } : { x: b, y: a, z };
-      })
-      .filter((v): v is { x: number; y: number; z: number } => v !== null);
-    AutoLispIntegrationManager.setToolContext('tool-02', {
-      polylinePoints: pts,
-      polylineClosed: closed,
-      layer,
-      color,
-    });
-  }, [rows, coordFormat, closed, layer, color]);
+  const [showAdvanced, setShowAdvanced] = useState<boolean>(false);
 
   const parsed = useMemo(() => {
     const valid: Array<{ id: string; pointId: string; x: number; y: number; z: number }> = [];
@@ -135,32 +115,39 @@ export const Tool02PolylineCreator: React.FC = () => {
     return { valid, errors, length, segments, area, minZ, maxZ };
   }, [rows, coordFormat, closed]);
 
-  const handleImport = async (e: React.ChangeEvent<HTMLInputElement>) => {
-    const file = e.target.files?.[0];
-    e.target.value = '';
-    if (!file) return;
-    try {
-      const wb = await ExcelImportService.parse(file);
-      const sh = wb.sheets[wb.sheetNames[0]];
-      const eCol = guessColumn(sh.headers, [/^easting/i, /^x$/i, /\(x\)/i, /^e$/i]);
-      const nCol = guessColumn(sh.headers, [/^northing/i, /^y$/i, /\(y\)/i, /^n$/i]);
-      const zCol = guessColumn(sh.headers, [/elev/i, /^z$/i, /^rl/i]);
-      const pCol = guessColumn(sh.headers, [/point/i, /id/i, /name/i]);
-
-      const imported: PolyVertexRow[] = sh.rows.map((r, idx) => ({
-        id: `pv-${Date.now()}-${idx}`,
-        pointId: String(r[pCol] ?? `${prefix}${idx + 1}`),
-        easting: String(r[eCol] ?? ''),
-        northing: String(r[nCol] ?? ''),
-        elevation: zCol ? String(r[zCol] ?? '0') : '0',
-      }));
-      setRows(imported);
-      setInputMode('excel');
-      AutodeskIntegrationManager.logging.record('SUCCESS', 'IMPORT_EXPORT', 'Tool 02', `Imported ${imported.length} polyline vertices from "${file.name}".`);
-      notify('success', 'Vertices Imported', `Imported ${imported.length} vertices from "${file.name}".`);
-    } catch (err) {
-      notify('error', 'Import Failed', err instanceof Error ? err.message : 'Unable to import file.');
+  const handleLoadFromSheet = () => {
+    const { points, sheetName } = SurveySheetBridge.extractCoordinatePoints(15000);
+    if (points.length === 0) {
+      notify('warning', 'Data Sheet Empty', 'Enter or paste vertex coordinates in the Integrated Survey Data Sheet first.');
+      return;
     }
+    setRows(
+      points.map((p, idx) => ({
+        id: `ss-pv-${Date.now()}-${idx}`,
+        pointId: p.pointId || `${prefix}${idx + 1}`,
+        easting: p.easting,
+        northing: p.northing,
+        elevation: p.elevation || '0',
+      }))
+    );
+    setInputMode('sheet');
+    AutodeskIntegrationManager.logging.record('SUCCESS', 'IMPORT_EXPORT', 'Tool 02', `Loaded ${points.length} polyline vertices from Data Sheet.`);
+    notify('success', 'Vertices Loaded', `Loaded ${points.length} vertices from "${sheetName}".`);
+  };
+
+  const handlePasteVertices = (matrix: string[][], hadHeaders: boolean) => {
+    const body = hadHeaders ? matrix.slice(1) : matrix;
+    if (body.length === 0) return;
+    const imported: PolyVertexRow[] = body.map((r, idx) => ({
+      id: `paste-pv-${Date.now()}-${idx}`,
+      pointId: r[0]?.trim() || `${prefix}${idx + 1}`,
+      easting: r[1]?.trim() || '',
+      northing: r[2]?.trim() || '',
+      elevation: r[3]?.trim() || '0',
+    }));
+    setRows(imported);
+    setInputMode('sheet');
+    notify('success', 'Pasted Polyline Vertices', `Loaded ${imported.length} vertices directly from Excel clipboard.`);
   };
 
   const handlePickFromCad = () => {
@@ -274,22 +261,22 @@ export const Tool02PolylineCreator: React.FC = () => {
       },
       newEntities,
       'tool02-polyline',
-      (tx) => {
+      () => {
         addReport({
           toolId: 'tool-02',
           toolName: 'Tool 02 — AutoCAD Polyline Creator',
           title: `Created ${polyType} ${closed ? 'Closed' : 'Open'} Polyline on "${targetLayer}"`,
-          summary: `Transaction ${tx.id}: ${parsed.valid.length} vertices, ${parsed.segments} segments, Total Length: ${parsed.length.toFixed(3)} m${closed ? `, Area: ${parsed.area.toFixed(3)} m²` : ''}.`,
+          summary: `${parsed.valid.length} vertices, ${parsed.segments} segments, Total Length: ${parsed.length.toFixed(3)} m${closed ? `, Area: ${parsed.area.toFixed(3)} m²` : ''}.`,
           recordCount: parsed.valid.length,
           status: parsed.errors > 0 ? 'Warning' : 'Success',
           details: [
-            `Adapter: ${tx.apiAdapter} | Layer: ${targetLayer} | Color: ${color} | Linetype: ${linetype} | Lineweight: ${lineweight}`,
+            `Layer: ${targetLayer} | Color: ${color} | Linetype: ${linetype} | Lineweight: ${lineweight}`,
             `Elevation Range: ${parsed.minZ.toFixed(3)} m to ${parsed.maxZ.toFixed(3)} m`,
           ],
           outputFile: `${targetLayer}_Polyline.scr`,
         });
 
-        notify('success', 'Polyline Created', `Transaction ${tx.id}: Added ${polyType} polyline (${parsed.length.toFixed(3)} m) to CAD Workspace.`);
+        notify('success', 'Polyline Created', `Added ${polyType} polyline (${parsed.length.toFixed(3)} m) to CAD Workspace.`);
 
         setCodeModal({
           title: 'AutoCAD Polyline Creator — Generated SCR Script',
@@ -347,19 +334,6 @@ export const Tool02PolylineCreator: React.FC = () => {
         toolNumber="02"
         suggestedInputSubfolder="01_Input/Excel"
         suggestedOutputSubfolder="03_Output/DWG"
-        onLoadValidatedData={(ds) => {
-          setInputMode('manual');
-          setRows(
-            ds.validRecords.map((r, i) => ({
-              id: `val-${i}`,
-              pointId: r.current.pointId || `P${i + 1}`,
-              easting: r.parsedEasting !== null ? r.parsedEasting.toFixed(3) : r.current.easting,
-              northing: r.parsedNorthing !== null ? r.parsedNorthing.toFixed(3) : r.current.northing,
-              elevation: r.parsedElevation !== null ? r.parsedElevation.toFixed(3) : r.current.elevation || '0.000',
-            }))
-          );
-          notify('success', 'Loaded Validated Vertices', `Loaded ${ds.validRecords.length} clean polyline vertices from Tool 13.`);
-        }}
       />
 
       <div className="flex-1 min-h-0 overflow-y-auto pr-1">
@@ -369,25 +343,25 @@ export const Tool02PolylineCreator: React.FC = () => {
             <div className="ess-panel flex flex-col overflow-hidden">
               <div className="ess-panel-header px-3 py-1.5 text-xs font-bold">1. Input Coordinates</div>
               <div className="p-2.5 space-y-2">
-                <input ref={fileInputRef} type="file" accept=".xlsx,.xls,.csv,.txt" onChange={handleImport} className="hidden" />
                 <div className="flex flex-wrap items-center gap-4 text-xs font-semibold text-slate-800">
                   <label className="flex items-center gap-1.5 cursor-pointer">
                     <input type="radio" checked={inputMode === 'manual'} onChange={() => setInputMode('manual')} />
                     Manual Entry
                   </label>
                   <label className="flex items-center gap-1.5 cursor-pointer">
-                    <input
-                      type="radio"
-                      checked={inputMode === 'excel'}
-                      onChange={() => fileInputRef.current?.click()}
-                    />
-                    Import Excel/CSV
+                    <input type="radio" checked={inputMode === 'sheet'} onChange={handleLoadFromSheet} />
+                    From Data Sheet
                   </label>
                   <label className="flex items-center gap-1.5 cursor-pointer">
                     <input type="radio" checked={inputMode === 'cad'} onChange={handlePickFromCad} />
                     Pick from CAD
                   </label>
                 </div>
+                <SpreadsheetDataConnector
+                  compact
+                  onLoadFromSheet={handleLoadFromSheet}
+                  onPasteMatrix={handlePasteVertices}
+                />
 
                 <div className="overflow-auto h-[235px] border border-blue-200 rounded">
                   <table className="ess-grid">
@@ -501,13 +475,6 @@ export const Tool02PolylineCreator: React.FC = () => {
                   </button>
                   <button
                     type="button"
-                    onClick={() => fileInputRef.current?.click()}
-                    className="ess-btn-white px-2 py-1 rounded text-xs font-semibold flex items-center gap-1"
-                  >
-                    <FolderOpen className="w-3.5 h-3.5 text-amber-600" /> Import
-                  </button>
-                  <button
-                    type="button"
                     onClick={() => handleExportCoords('xlsx')}
                     className="ess-btn-white px-2 py-1 rounded text-xs font-semibold flex items-center gap-1"
                   >
@@ -517,41 +484,27 @@ export const Tool02PolylineCreator: React.FC = () => {
               </div>
             </div>
 
-            {/* Validation + Coordinate Format */}
-            <div className="grid grid-cols-1 sm:grid-cols-2 gap-2.5">
-              <div className="ess-panel">
-                <div className="ess-panel-header px-3 py-1.5 text-xs font-bold">2. Data Preview & Validation</div>
-                <div className="p-2.5 flex items-center gap-2 text-xs">
-                  <CheckCircle2 className={`w-5 h-5 shrink-0 ${parsed.errors === 0 ? 'text-emerald-600' : 'text-amber-500'}`} />
-                  <span className="font-medium text-slate-800">
-                    {parsed.errors === 0
-                      ? `${parsed.valid.length} points loaded. No errors found.`
-                      : `${parsed.valid.length} valid, ${parsed.errors} invalid coordinate row(s).`}
-                  </span>
-                </div>
-              </div>
-
-              <div className="ess-panel">
-                <div className="ess-panel-header px-3 py-1.5 text-xs font-bold">Coordinate Format</div>
-                <div className="p-2.5 space-y-1 text-xs text-slate-800">
-                  <label className="flex items-center gap-1.5 cursor-pointer">
-                    <input type="radio" checked={coordFormat === 'EN'} onChange={() => setCoordFormat('EN')} />
-                    Easting, Northing (X, Y)
-                  </label>
-                  <label className="flex items-center gap-1.5 cursor-pointer">
-                    <input type="radio" checked={coordFormat === 'NE'} onChange={() => setCoordFormat('NE')} />
-                    Northing, Easting (Y, X)
-                  </label>
-                </div>
+            {/* Validation */}
+            <div className="ess-panel">
+              <div className="ess-panel-header px-3 py-1.5 text-xs font-bold">2. Data Validation</div>
+              <div className="p-2.5 flex items-center gap-2 text-xs">
+                <CheckCircle2 className={`w-5 h-5 shrink-0 ${parsed.errors === 0 ? 'text-emerald-600' : 'text-amber-500'}`} />
+                <span className="font-medium text-slate-800">
+                  {parsed.errors === 0
+                    ? `${parsed.valid.length} points loaded. No errors found.`
+                    : `${parsed.valid.length} valid, ${parsed.errors} invalid coordinate row(s).`}
+                </span>
               </div>
             </div>
           </div>
 
-          {/* MIDDLE COLUMN: Polyline Settings + Layer & Style */}
+          {/* MIDDLE COLUMN: Polyline & Layer Settings + Collapsible Advanced Settings */}
           <div className="xl:col-span-3 flex flex-col gap-2.5">
             <div className="ess-panel">
-              <div className="ess-panel-header px-3 py-1.5 text-xs font-bold">3. Polyline Settings</div>
-              <div className="p-3 space-y-2 text-xs">
+              <div className="ess-panel-header px-3 py-1.5 text-xs font-bold flex items-center gap-1.5">
+                <Layers className="w-3.5 h-3.5" /> 3. Polyline &amp; Layer Settings
+              </div>
+              <div className="p-3 space-y-2.5 text-xs">
                 <div>
                   <label className="block font-semibold text-slate-700 mb-0.5">Polyline Type</label>
                   <select
@@ -564,113 +517,141 @@ export const Tool02PolylineCreator: React.FC = () => {
                   </select>
                 </div>
 
-                <label className="flex items-center gap-2 cursor-pointer pt-1">
+                <label className="flex items-center gap-2 cursor-pointer">
                   <input type="checkbox" checked={closed} onChange={(e) => setClosed(e.target.checked)} />
                   <span className="font-medium text-slate-800">Close Polyline (Make Closed)</span>
                 </label>
-                <label className="flex items-center gap-2 cursor-pointer">
-                  <input
-                    type="checkbox"
-                    checked={createVertexPoints}
-                    onChange={(e) => setCreateVertexPoints(e.target.checked)}
-                  />
-                  <span className="font-medium text-slate-800">Create Vertex Points (POINT)</span>
-                </label>
-                <label className="flex items-center gap-2 cursor-pointer">
-                  <input type="checkbox" checked={addPointText} onChange={(e) => setAddPointText(e.target.checked)} />
-                  <span className="font-medium text-slate-800">Add Point ID as Text</span>
-                </label>
 
-                <div className="grid grid-cols-2 gap-2 pt-1">
+                <div className="grid grid-cols-2 gap-2">
                   <div>
-                    <label className="block text-[11px] font-semibold text-slate-700">Point ID Prefix</label>
+                    <label className="block font-semibold text-slate-700 mb-0.5">Layer</label>
                     <input
                       type="text"
-                      value={prefix}
-                      onChange={(e) => setPrefix(e.target.value)}
+                      value={layer}
+                      onChange={(e) => setLayer(e.target.value)}
                       className="ess-input w-full text-xs font-mono"
                     />
                   </div>
                   <div>
-                    <label className="block text-[11px] font-semibold text-slate-700">Text Height</label>
-                    <input
-                      type="number"
-                      step="0.25"
-                      value={textHeight}
-                      onChange={(e) => setTextHeight(parseFloat(e.target.value) || 2)}
-                      className="ess-input w-full text-xs font-mono"
-                    />
+                    <label className="block font-semibold text-slate-700 mb-0.5">Color</label>
+                    <div className="flex items-center gap-1.5">
+                      <span
+                        className="w-4 h-4 rounded border border-slate-500 shrink-0"
+                        style={{ backgroundColor: CAD_COLOR_MAP[color].hex }}
+                      />
+                      <select
+                        value={color}
+                        onChange={(e) => setColor(e.target.value as CadColorName)}
+                        className="ess-input w-full text-xs"
+                      >
+                        {(Object.keys(CAD_COLOR_MAP) as CadColorName[]).map((c) => (
+                          <option key={c} value={c}>
+                            {c}
+                          </option>
+                        ))}
+                      </select>
+                    </div>
                   </div>
-                </div>
-                <div>
-                  <label className="block text-[11px] font-semibold text-slate-700">Text Offset (m)</label>
-                  <input
-                    type="number"
-                    step="0.5"
-                    value={textOffset}
-                    onChange={(e) => setTextOffset(parseFloat(e.target.value) || 1)}
-                    className="ess-input w-full text-xs font-mono"
-                  />
                 </div>
               </div>
             </div>
 
             <div className="ess-panel">
-              <div className="ess-panel-header px-3 py-1.5 text-xs font-bold flex items-center gap-1.5">
-                <Layers className="w-3.5 h-3.5" /> 4. Layer & Style
-              </div>
-              <div className="p-3 space-y-2 text-xs">
-                <div>
-                  <label className="block font-semibold text-slate-700 mb-0.5">Layer</label>
-                  <input
-                    type="text"
-                    value={layer}
-                    onChange={(e) => setLayer(e.target.value)}
-                    className="ess-input w-full text-xs font-mono"
-                  />
-                </div>
-                <div>
-                  <label className="block font-semibold text-slate-700 mb-0.5">Color</label>
-                  <div className="flex items-center gap-1.5">
-                    <span
-                      className="w-4 h-4 rounded border border-slate-500 shrink-0"
-                      style={{ backgroundColor: CAD_COLOR_MAP[color].hex }}
+              <button
+                type="button"
+                onClick={() => setShowAdvanced((v) => !v)}
+                className="ess-panel-header w-full px-3 py-1.5 text-xs font-bold flex items-center justify-between"
+              >
+                <span>Advanced Settings</span>
+                {showAdvanced ? <ChevronDown className="w-3.5 h-3.5" /> : <ChevronRight className="w-3.5 h-3.5" />}
+              </button>
+
+              {showAdvanced && (
+                <div className="p-3 space-y-2.5 text-xs text-slate-800">
+                  <div>
+                    <div className="text-[11px] font-semibold text-slate-700 mb-1">Coordinate Input Format</div>
+                    <div className="space-y-1">
+                      <label className="flex items-center gap-1.5 cursor-pointer">
+                        <input type="radio" checked={coordFormat === 'EN'} onChange={() => setCoordFormat('EN')} />
+                        Easting, Northing (X, Y)
+                      </label>
+                      <label className="flex items-center gap-1.5 cursor-pointer">
+                        <input type="radio" checked={coordFormat === 'NE'} onChange={() => setCoordFormat('NE')} />
+                        Northing, Easting (Y, X)
+                      </label>
+                    </div>
+                  </div>
+
+                  <div className="pt-2 border-t border-slate-200 space-y-1.5">
+                    <label className="flex items-center gap-2 cursor-pointer">
+                      <input
+                        type="checkbox"
+                        checked={createVertexPoints}
+                        onChange={(e) => setCreateVertexPoints(e.target.checked)}
+                      />
+                      <span className="font-medium">Create Vertex Points (POINT)</span>
+                    </label>
+                    <label className="flex items-center gap-2 cursor-pointer">
+                      <input type="checkbox" checked={addPointText} onChange={(e) => setAddPointText(e.target.checked)} />
+                      <span className="font-medium">Add Point ID as Text</span>
+                    </label>
+                  </div>
+
+                  <div className="grid grid-cols-2 gap-2">
+                    <div>
+                      <label className="block text-[11px] font-semibold text-slate-700">Point ID Prefix</label>
+                      <input
+                        type="text"
+                        value={prefix}
+                        onChange={(e) => setPrefix(e.target.value)}
+                        className="ess-input w-full text-xs font-mono"
+                      />
+                    </div>
+                    <div>
+                      <label className="block text-[11px] font-semibold text-slate-700">Text Height</label>
+                      <input
+                        type="number"
+                        step="0.25"
+                        value={textHeight}
+                        onChange={(e) => setTextHeight(parseFloat(e.target.value) || 2)}
+                        className="ess-input w-full text-xs font-mono"
+                      />
+                    </div>
+                  </div>
+                  <div>
+                    <label className="block text-[11px] font-semibold text-slate-700">Text Offset (m)</label>
+                    <input
+                      type="number"
+                      step="0.5"
+                      value={textOffset}
+                      onChange={(e) => setTextOffset(parseFloat(e.target.value) || 1)}
+                      className="ess-input w-full text-xs font-mono"
                     />
-                    <select
-                      value={color}
-                      onChange={(e) => setColor(e.target.value as CadColorName)}
-                      className="ess-input w-full text-xs"
-                    >
-                      {(Object.keys(CAD_COLOR_MAP) as CadColorName[]).map((c) => (
-                        <option key={c} value={c}>
-                          {c}
-                        </option>
-                      ))}
-                    </select>
+                  </div>
+
+                  <div className="grid grid-cols-2 gap-2 pt-2 border-t border-slate-200">
+                    <div>
+                      <label className="block text-[11px] font-semibold text-slate-700 mb-0.5">Linetype</label>
+                      <select value={linetype} onChange={(e) => setLinetype(e.target.value)} className="ess-input w-full text-xs">
+                        <option value="Continuous">Continuous</option>
+                        <option value="Dashed">Dashed</option>
+                        <option value="Center">Center</option>
+                        <option value="Hidden">Hidden</option>
+                      </select>
+                    </div>
+                    <div>
+                      <label className="block text-[11px] font-semibold text-slate-700 mb-0.5">Lineweight</label>
+                      <select value={lineweight} onChange={(e) => setLineweight(e.target.value)} className="ess-input w-full text-xs">
+                        <option value="0.18 mm">0.18 mm</option>
+                        <option value="0.25 mm">0.25 mm</option>
+                        <option value="0.30 mm">0.30 mm</option>
+                        <option value="0.50 mm">0.50 mm</option>
+                        <option value="0.70 mm">0.70 mm</option>
+                      </select>
+                    </div>
                   </div>
                 </div>
-                <div className="grid grid-cols-2 gap-2">
-                  <div>
-                    <label className="block text-[11px] font-semibold text-slate-700 mb-0.5">Linetype</label>
-                    <select value={linetype} onChange={(e) => setLinetype(e.target.value)} className="ess-input w-full text-xs">
-                      <option value="Continuous">Continuous</option>
-                      <option value="Dashed">Dashed</option>
-                      <option value="Center">Center</option>
-                      <option value="Hidden">Hidden</option>
-                    </select>
-                  </div>
-                  <div>
-                    <label className="block text-[11px] font-semibold text-slate-700 mb-0.5">Lineweight</label>
-                    <select value={lineweight} onChange={(e) => setLineweight(e.target.value)} className="ess-input w-full text-xs">
-                      <option value="0.18 mm">0.18 mm</option>
-                      <option value="0.25 mm">0.25 mm</option>
-                      <option value="0.30 mm">0.30 mm</option>
-                      <option value="0.50 mm">0.50 mm</option>
-                      <option value="0.70 mm">0.70 mm</option>
-                    </select>
-                  </div>
-                </div>
-              </div>
+              )}
             </div>
           </div>
 

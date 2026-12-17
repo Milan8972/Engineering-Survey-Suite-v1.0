@@ -1,6 +1,6 @@
 {
   "name": "Engineering Survey Suite v1.0",
-  "description": "AutoCAD | Survey | GIS | Road | Excel Tools — Integrated engineering survey suite with 13 specialized CAD, AutoLISP, Civil 3D, coordinate, chainage, Auto Level, project management, data validation, and Excel tools.",
+  "description": "AutoCAD | Survey | GIS | Road | Excel Tools — Integrated engineering survey suite with 10 specialized CAD, Civil 3D, coordinate, chainage, and Excel tools.",
   "requestFramePermissions": [],
   "majorCapabilities": []
 }

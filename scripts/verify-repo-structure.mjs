@@ -30,7 +30,6 @@ const requiredFiles = [
   'installers/EngineeringSurveySuite.iss',
   'installers/EngineeringSurveySuite.wxs',
   'src/services/autodesk/AutodeskIntegrationManager.ts',
-  'src/services/autolisp/AutoLispIntegrationManager.ts',
   'src/services/excel/ExcelIntegrationManager.ts',
   'src/data/toolsCatalog.ts',
 ];
@@ -54,8 +53,14 @@ if (!changelog.includes(`## [${verManifest.version}]`)) {
 
 const catalogSrc = fs.readFileSync(path.join(root, 'src/data/toolsCatalog.ts'), 'utf8');
 const toolIds = [...catalogSrc.matchAll(/id:\s*'(tool-\d{2})'/g)].map((m) => m[1]);
-if (toolIds.length !== 13 || toolIds.includes('tool-14')) {
-  fail(`Expected strictly 13 numbered tools (tool-01..tool-13); found: ${toolIds.join(', ')}`);
+if (
+  toolIds.length !== 10 ||
+  toolIds.includes('tool-11') ||
+  toolIds.includes('tool-12') ||
+  toolIds.includes('tool-13') ||
+  toolIds.includes('tool-14')
+) {
+  fail(`Expected strictly 10 numbered tools (tool-01..tool-10); found: ${toolIds.join(', ')}`);
 }
 
 console.log(`[verify-repo] PASS: Verified ${requiredFiles.length} core files, version ${verManifest.version} synchronized across package.json/version.json/CHANGELOG.md, and ${toolIds.length} numbered tools.`);

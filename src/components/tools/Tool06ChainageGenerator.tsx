@@ -1,10 +1,12 @@
-import React, { useEffect, useMemo, useRef, useState } from 'react';
+import React, { useEffect, useMemo, useState } from 'react';
 import {
   CheckCircle2,
+  ChevronDown,
+  ChevronRight,
   Download,
   FileCode2,
+  FileDown,
   FileSpreadsheet,
-  FolderOpen,
   Info,
   Play,
   RotateCcw,
@@ -12,23 +14,26 @@ import {
 } from 'lucide-react';
 import { useSuite } from '../../context/SuiteContext';
 import { AutodeskIntegrationManager } from '../../services/autodesk/AutodeskIntegrationManager';
-import { AutoLispIntegrationManager } from '../../services/autolisp/AutoLispIntegrationManager';
-import { ExcelExportService, ExcelImportService } from '../../services/autodesk/CentralImportExportService';
+import { ExcelExportService } from '../../services/autodesk/CentralImportExportService';
 import {
   downloadTextFile,
   generateDxfFromEntities,
   nextCadHandle,
 } from '../../services/cadService';
 import {
+  computeLongitudinalProfileData,
   computePolylineLength2D,
   formatChainage,
   generateChainageStations,
   parseChainageInput,
 } from '../../services/coordinateMath';
-import { guessColumn } from '../../services/excelService';
+import { SurveySheetBridge } from '../../services/excel';
+import { exportTableToPdf } from '../../services/pdfExportService';
 import { CAD_COLOR_MAP, CadColorName, CadEntity, CadVertex } from '../../types/survey';
 import { ActiveProjectBar } from '../ActiveProjectBar';
 import { CadCanvas, CadPreviewLine, CadPreviewPoint } from '../CadCanvas';
+import { ChainageLongitudinalProfile } from './ChainageLongitudinalProfile';
+import { SpreadsheetDataConnector } from '../SpreadsheetDataConnector';
 import { ToolHeaderBanner } from '../ToolHeaderBanner';
 
 export const Tool06ChainageGenerator: React.FC = () => {
@@ -42,7 +47,6 @@ export const Tool06ChainageGenerator: React.FC = () => {
     notify,
     setCodeModal,
   } = useSuite();
-  const fileInputRef = useRef<HTMLInputElement | null>(null);
 
   const cadPolylines = useMemo(
     () => AutodeskIntegrationManager.autocad.selection.selectLightweightPolylines(drawing).supported,
@@ -77,6 +81,12 @@ export const Tool06ChainageGenerator: React.FC = () => {
   const [color, setColor] = useState<CadColorName>('Yellow');
   const [rotationMode, setRotationMode] = useState<'Perpendicular' | 'Parallel' | 'Fixed'>('Perpendicular');
   const [fixedAngle, setFixedAngle] = useState<number>(90);
+  const [viewMode, setViewMode] = useState<'split' | 'plan' | 'profile'>('split');
+  const [selectedStationIndex, setSelectedStationIndex] = useState<number | null>(null);
+  const [showDesignLine, setShowDesignLine] = useState<boolean>(false);
+  const [designStartRlInput, setDesignStartRlInput] = useState<string>('');
+  const [designGradePctInput, setDesignGradePctInput] = useState<string>('0.40');
+  const [showAdvanced, setShowAdvanced] = useState<boolean>(false);
 
   const activePoly = cadPolylines.find((p) => p.id === selectedPolyId) || cadPolylines[0];
   const activeC3dAlignment = civil3dAlignments.find((a) => a.id === selectedAlignmentId) || civil3dAlignments[0];
@@ -87,6 +97,12 @@ export const Tool06ChainageGenerator: React.FC = () => {
       ? activeC3dAlignment.vertices
       : activePoly?.vertices ?? [];
   const alignmentClosed = sourceKind === 'cad' ? Boolean(activePoly?.closed) : false;
+  const alignmentTitle =
+    sourceKind === 'imported' && importedName
+      ? importedName
+      : sourceKind === 'civil3d' && activeC3dAlignment
+      ? activeC3dAlignment.name
+      : activePoly?.name || activePoly?.layer || 'Active Alignment';
 
   const totalPlanLength = useMemo(
     () => computePolylineLength2D(alignmentVertices, alignmentClosed),
@@ -110,52 +126,82 @@ export const Tool06ChainageGenerator: React.FC = () => {
     );
   }, [alignmentVertices, startMeters, interval, endMode, endMetersManual, includeEndPoint, tickLength, alignmentClosed]);
 
-  useEffect(() => {
-    AutoLispIntegrationManager.setToolContext('tool-06', {
-      layer,
-      color,
-      textHeight,
-      chainages: stations.map((s) => ({
-        stationLabel: s.chainageLabel,
-        x: s.easting,
-        y: s.northing,
-        tickX1: s.tickStart.x,
-        tickY1: s.tickStart.y,
-        tickX2: s.tickEnd.x,
-        tickY2: s.tickEnd.y,
-        angleDeg: rotationMode === 'Fixed' ? fixedAngle : s.angleDeg,
-      })),
-    });
-  }, [stations, layer, color, textHeight, rotationMode, fixedAngle]);
+  const parsedDesignStartRl = parseFloat(designStartRlInput);
+  const parsedDesignGradePct = parseFloat(designGradePctInput);
 
-  const handleImportAlignment = async (e: React.ChangeEvent<HTMLInputElement>) => {
-    const file = e.target.files?.[0];
-    e.target.value = '';
-    if (!file) return;
-    try {
-      const wb = await ExcelImportService.parse(file);
-      const sh = wb.sheets[wb.sheetNames[0]];
-      const eCol = guessColumn(sh.headers, [/easting|^x$|^e$/i]);
-      const nCol = guessColumn(sh.headers, [/northing|^y$|^n$/i]);
-      const zCol = guessColumn(sh.headers, [/elev|^rl|^z$/i]);
-      const verts: CadVertex[] = [];
-      for (const r of sh.rows) {
-        const x = parseFloat(String(r[eCol] ?? ''));
-        const y = parseFloat(String(r[nCol] ?? ''));
-        const z = zCol ? parseFloat(String(r[zCol] ?? '0')) : 0;
-        if (Number.isFinite(x) && Number.isFinite(y)) {
-          verts.push({ x, y, z: Number.isFinite(z) ? z : 0 });
-        }
-      }
-      if (verts.length < 2) throw new Error('Alignment file requires at least 2 valid coordinate vertices.');
-      setImportedVertices(verts);
-      setImportedName(file.name);
-      setSourceKind('imported');
-      AutodeskIntegrationManager.logging.record('SUCCESS', 'IMPORT_EXPORT', 'Tool 06', `Imported ${verts.length} alignment vertices from "${file.name}".`);
-      notify('success', 'Alignment Imported', `Loaded ${verts.length} alignment vertices from "${file.name}".`);
-    } catch (err) {
-      notify('error', 'Import Failed', err instanceof Error ? err.message : 'Unable to parse alignment file.');
+  const longitudinalProfile = useMemo(
+    () =>
+      computeLongitudinalProfileData(stations, {
+        enableDesignLine: showDesignLine,
+        designStartRl: Number.isFinite(parsedDesignStartRl) ? parsedDesignStartRl : null,
+        designGradePct: Number.isFinite(parsedDesignGradePct) ? parsedDesignGradePct : 0,
+      }),
+    [stations, showDesignLine, parsedDesignStartRl, parsedDesignGradePct]
+  );
+
+  useEffect(() => {
+    if (stations.length > 0 && designStartRlInput.trim() === '') {
+      setDesignStartRlInput(stations[0].elevation.toFixed(3));
     }
+  }, [stations, designStartRlInput]);
+
+  useEffect(() => {
+    if (selectedStationIndex !== null && !stations.some((s) => s.index === selectedStationIndex)) {
+      setSelectedStationIndex(null);
+    }
+  }, [stations, selectedStationIndex]);
+
+  const handleLoadAlignmentFromSheet = () => {
+    const { sheetName, points } = SurveySheetBridge.extractCoordinatePoints();
+    const verts: CadVertex[] = [];
+    for (const p of points) {
+      const x = parseFloat(p.easting);
+      const y = parseFloat(p.northing);
+      const z = parseFloat(p.elevation);
+      if (Number.isFinite(x) && Number.isFinite(y)) {
+        verts.push({ x, y, z: Number.isFinite(z) ? z : 0 });
+      }
+    }
+    if (verts.length < 2) {
+      notify('error', 'Insufficient Alignment Points', 'Data Sheet needs at least 2 valid Easting/Northing rows for an alignment.');
+      return;
+    }
+    setImportedVertices(verts);
+    setImportedName(`Data Sheet (${sheetName})`);
+    setSourceKind('imported');
+    AutodeskIntegrationManager.logging.record('SUCCESS', 'IMPORT_EXPORT', 'Tool 06', `Loaded ${verts.length} alignment vertices from Data Sheet "${sheetName}".`);
+    notify('success', 'Alignment Loaded', `Loaded ${verts.length} alignment vertices from "${sheetName}".`);
+  };
+
+  const handlePasteAlignmentMatrix = (matrix: string[][], hadHeaders: boolean) => {
+    const headers = hadHeaders ? matrix[0] : [];
+    const dataRows = hadHeaders ? matrix.slice(1) : matrix;
+    const findHdr = (re: RegExp, fallback: number) => {
+      const idx = headers.findIndex((h) => re.test(h));
+      return idx >= 0 ? idx : fallback;
+    };
+    const colLen = dataRows[0]?.length ?? 0;
+    const eCol = hadHeaders ? findHdr(/easting|^x$|^e$/i, 1) : colLen >= 3 ? 1 : 0;
+    const nCol = hadHeaders ? findHdr(/northing|^y$|^n$/i, 2) : colLen >= 3 ? 2 : 1;
+    const zCol = hadHeaders ? findHdr(/elev|^rl|^z$/i, 3) : colLen >= 4 ? 3 : -1;
+
+    const verts: CadVertex[] = [];
+    for (const r of dataRows) {
+      const x = parseFloat(String(r[eCol] ?? ''));
+      const y = parseFloat(String(r[nCol] ?? ''));
+      const z = zCol >= 0 ? parseFloat(String(r[zCol] ?? '0')) : 0;
+      if (Number.isFinite(x) && Number.isFinite(y)) {
+        verts.push({ x, y, z: Number.isFinite(z) ? z : 0 });
+      }
+    }
+    if (verts.length < 2) {
+      notify('error', 'Invalid Alignment Paste', 'Need at least 2 valid Easting/Northing coordinate rows.');
+      return;
+    }
+    setImportedVertices(verts);
+    setImportedName('Pasted Alignment');
+    setSourceKind('imported');
+    notify('success', 'Alignment Pasted', `Loaded ${verts.length} alignment vertices from clipboard.`);
   };
 
   const buildScr = () =>
@@ -240,22 +286,22 @@ export const Tool06ChainageGenerator: React.FC = () => {
       },
       newEntities,
       'tool06-chainage',
-      (tx) => {
+      () => {
         addReport({
           toolId: 'tool-06',
           toolName: 'Tool 06 — AutoCAD Chainage Generator',
           title: `Generated ${stations.length} Chainage Stations (${stations[0].chainageLabel} to ${stations[stations.length - 1].chainageLabel})`,
-          summary: `Transaction ${tx.id}: 2D Plan Length: ${totalPlanLength.toFixed(3)} m | Interval: ${interval} m | Layer: ${targetLayer}.`,
+          summary: `2D Plan Length: ${totalPlanLength.toFixed(3)} m | Interval: ${interval} m | Layer: ${targetLayer}.`,
           recordCount: stations.length,
           status: 'Success',
           details: [
-            `Adapter: ${tx.apiAdapter} | 2D horizontal plan distance used for chainage interpolation.`,
+            `2D horizontal plan distance used for chainage interpolation.`,
             `Added ${newEntities.length} entities to CAD Workspace.`,
           ],
           outputFile: `${targetLayer}_Chainage.scr`,
         });
 
-        notify('success', 'Chainage Generated', `Transaction ${tx.id}: Created ${stations.length} stations (${newEntities.length} CAD entities).`);
+        notify('success', 'Chainage Generated', `Created ${stations.length} stations (${newEntities.length} CAD entities).`);
 
         setCodeModal({
           title: 'AutoCAD Chainage Generator — SCR Script',
@@ -302,32 +348,98 @@ export const Tool06ChainageGenerator: React.FC = () => {
       notify('error', 'No Stations', 'Generate chainage stations before exporting.');
       return;
     }
+    const headers = [
+      'Sl. No.',
+      'Chainage',
+      'Chainage (m)',
+      'Easting (m)',
+      'Northing (m)',
+      'Ground RL (m)',
+      'Grade (%)',
+      'Segment Length (m)',
+      'Cumulative Length (m)',
+      ...(showDesignLine ? ['Design RL (m)', 'Cut / Fill (m)'] : []),
+    ];
+    const rows = longitudinalProfile.points.map((pt, idx) => {
+      const s = stations[idx];
+      return [
+        pt.index,
+        pt.chainageLabel,
+        pt.chainageMeters.toFixed(3),
+        pt.easting.toFixed(3),
+        pt.northing.toFixed(3),
+        pt.groundElevation.toFixed(3),
+        pt.gradePct === null ? '-' : `${pt.gradePct >= 0 ? '+' : ''}${pt.gradePct.toFixed(2)}%`,
+        pt.index === 1 ? '-' : s.segmentLength.toFixed(3),
+        s.cumulativeLength.toFixed(3),
+        ...(showDesignLine
+          ? [
+              pt.designElevation !== null ? pt.designElevation.toFixed(3) : '-',
+              pt.cutFillDelta !== null ? pt.cutFillDelta.toFixed(3) : '-',
+            ]
+          : []),
+      ];
+    });
+    const { summary } = longitudinalProfile;
     ExcelExportService.exportWorkbook('Chainage_Schedule.xlsx', [
       {
         name: 'Chainage_Stations',
-        headers: [
-          'Sl. No.',
-          'Chainage',
-          'Chainage (m)',
-          'Easting (m)',
-          'Northing (m)',
-          'Level (m)',
-          'Segment Length (m)',
-          'Cumulative Length (m)',
+        headers,
+        rows,
+      },
+      {
+        name: 'Longitudinal_Profile',
+        headers: ['Metric', 'Value', 'Unit / Notes'],
+        rows: [
+          ['Alignment Source', alignmentTitle, 'Active alignment'],
+          ['Station Count', summary.stationCount, 'stations'],
+          ['Total 2D Plan Length', totalPlanLength.toFixed(3), 'm'],
+          ['Start Ground RL', summary.startElevation.toFixed(3), 'm'],
+          ['End Ground RL', summary.endElevation.toFixed(3), 'm'],
+          ['Minimum Ground RL', summary.minElevation.toFixed(3), 'm'],
+          ['Maximum Ground RL', summary.maxElevation.toFixed(3), 'm'],
+          ['Elevation Relief Span', summary.elevationSpan.toFixed(3), 'm'],
+          ['Total Climb / Drop', `+${summary.totalClimb.toFixed(3)} / -${summary.totalDrop.toFixed(3)}`, 'm'],
+          ['Max Segment Grade', summary.maxAbsGradePct.toFixed(2), '%'],
+          ...(showDesignLine
+            ? [
+                ['Design FG Start RL', Number.isFinite(parsedDesignStartRl) ? parsedDesignStartRl.toFixed(3) : '-', 'm'],
+                ['Design FG Grade', Number.isFinite(parsedDesignGradePct) ? parsedDesignGradePct.toFixed(2) : '-', '%'],
+                ['Section Cut Area', summary.totalCutAreaApprox.toFixed(2), 'm^2'],
+                ['Section Fill Area', summary.totalFillAreaApprox.toFixed(2), 'm^2'],
+              ]
+            : []),
         ],
-        rows: stations.map((s) => [
-          s.index,
-          s.chainageLabel,
-          s.chainageMeters.toFixed(3),
-          s.easting.toFixed(3),
-          s.northing.toFixed(3),
-          s.elevation.toFixed(3),
-          s.index === 1 ? '-' : s.segmentLength.toFixed(3),
-          s.cumulativeLength.toFixed(3),
-        ]),
       },
     ]);
-    notify('success', 'Excel Exported', `Saved "Chainage_Schedule.xlsx" (${stations.length} stations).`);
+    notify('success', 'Excel Exported', `Saved "Chainage_Schedule.xlsx" (${stations.length} stations + longitudinal profile).`);
+  };
+
+  const handleExportPdf = () => {
+    if (stations.length === 0) {
+      notify('error', 'No Stations', 'Generate chainage stations before exporting PDF.');
+      return;
+    }
+    const name = exportTableToPdf({
+      fileName: 'Chainage_Schedule.pdf',
+      title: `Alignment Chainage Schedule (${alignmentTitle})`,
+      subtitle: `${stations.length} stations | 2D Length: ${totalPlanLength.toFixed(3)} m | Interval: ${interval} m`,
+      headers: ['Sl.', 'Chainage', 'Easting (m)', 'Northing (m)', 'Ground RL', 'Grade %', 'Segment', 'Cumul. (m)'],
+      rows: longitudinalProfile.points.map((pt, idx) => {
+        const s = stations[idx];
+        return [
+          pt.index,
+          pt.chainageLabel,
+          pt.easting.toFixed(3),
+          pt.northing.toFixed(3),
+          pt.groundElevation.toFixed(3),
+          pt.gradePct === null ? '-' : `${pt.gradePct.toFixed(2)}%`,
+          pt.index === 1 ? '-' : s.segmentLength.toFixed(3),
+          s.cumulativeLength.toFixed(3),
+        ];
+      }),
+    });
+    notify('success', 'PDF Exported', `Saved "${name}".`);
   };
 
   // Preview geometry
@@ -359,19 +471,6 @@ export const Tool06ChainageGenerator: React.FC = () => {
         toolNumber="06"
         suggestedInputSubfolder="01_Input/DXF"
         suggestedOutputSubfolder="03_Output/DWG"
-        onLoadValidatedData={(ds) => {
-          const verts: CadVertex[] = ds.validRecords
-            .filter((r) => r.parsedEasting !== null && r.parsedNorthing !== null)
-            .map((r) => ({ x: r.parsedEasting!, y: r.parsedNorthing!, z: r.parsedElevation ?? 0 }));
-          if (verts.length < 2) {
-            notify('warning', 'Insufficient Vertices', 'Need at least 2 validated coordinates for an alignment.');
-            return;
-          }
-          setImportedVertices(verts);
-          setImportedName(`${ds.sourceFileName} (Validated)`);
-          setSourceKind('imported');
-          notify('success', 'Loaded Validated Alignment', `Loaded ${verts.length} clean alignment vertices from Tool 13.`);
-        }}
       />
 
       <div className="flex-1 min-h-0 overflow-y-auto pr-1">
@@ -381,7 +480,6 @@ export const Tool06ChainageGenerator: React.FC = () => {
             <div className="ess-panel">
               <div className="ess-panel-header px-3 py-1.5 text-xs font-bold">1. Select Alignment (Polyline)</div>
               <div className="p-3 space-y-2 text-xs">
-                <input ref={fileInputRef} type="file" accept=".xlsx,.xls,.csv" onChange={handleImportAlignment} className="hidden" />
                 <div className="space-y-1.5">
                   <label className="block text-[11px] font-semibold text-slate-700">From Active CAD Polyline:</label>
                   <select
@@ -396,7 +494,7 @@ export const Tool06ChainageGenerator: React.FC = () => {
                   >
                     {cadPolylines.map((p) => (
                       <option key={p.id} value={p.id}>
-                        {p.name || p.layer} (Handle {p.handle} · {p.vertices?.length} pts)
+                        {p.name || p.layer} ({p.vertices?.length} pts)
                       </option>
                     ))}
                   </select>
@@ -404,7 +502,7 @@ export const Tool06ChainageGenerator: React.FC = () => {
                   {civil3dAlignments.length > 0 && (
                     <div>
                       <label className="block text-[11px] font-semibold text-slate-700 mt-1.5 mb-0.5">
-                        Or Civil 3D Alignment (Central Civil3DAlignmentService):
+                        Or Civil 3D Alignment:
                       </label>
                       <select
                         value={sourceKind === 'civil3d' ? selectedAlignmentId : ''}
@@ -434,27 +532,24 @@ export const Tool06ChainageGenerator: React.FC = () => {
 
                   {sourceKind === 'imported' && importedVertices && (
                     <div className="text-[11px] font-semibold text-blue-900 bg-sky-50 border border-sky-200 rounded px-2 py-1">
-                      Using Imported File: {importedName} ({importedVertices.length} pts)
+                      Using Spreadsheet Source: {importedName} ({importedVertices.length} pts)
                     </div>
                   )}
                 </div>
 
-                <div className="flex items-center justify-between gap-2">
-                  <button
-                    type="button"
-                    onClick={() => fileInputRef.current?.click()}
-                    className="ess-btn-white px-2.5 py-1.5 rounded text-xs font-semibold flex items-center gap-1.5"
-                  >
-                    <FolderOpen className="w-3.5 h-3.5 text-amber-600" /> Import Alignment CSV/XLSX
-                  </button>
-                  <span className="inline-flex items-center gap-1 text-emerald-700 font-bold text-[11px]">
-                    <CheckCircle2 className="w-3.5 h-3.5" /> {alignmentVertices.length} pts
-                  </span>
-                </div>
-
-                <div className="p-2 rounded bg-blue-50 border border-blue-200 text-[11px] text-blue-950 flex items-start gap-1.5">
-                  <Info className="w-3.5 h-3.5 text-blue-700 shrink-0 mt-0.5" />
-                  <span>Limitation: Chainage stations are computed using 2D horizontal plan distance only.</span>
+                <div className="space-y-1.5 pt-1">
+                  <SpreadsheetDataConnector
+                    compact
+                    loadLabel="Alignment from Data Sheet"
+                    pasteLabel="Paste Alignment"
+                    onLoadFromSheet={handleLoadAlignmentFromSheet}
+                    onPasteMatrix={handlePasteAlignmentMatrix}
+                  />
+                  <div className="flex justify-end">
+                    <span className="inline-flex items-center gap-1 text-emerald-700 font-bold text-[11px]">
+                      <CheckCircle2 className="w-3.5 h-3.5" /> {alignmentVertices.length} pts
+                    </span>
+                  </div>
                 </div>
               </div>
             </div>
@@ -518,126 +613,201 @@ export const Tool06ChainageGenerator: React.FC = () => {
             </div>
 
             <div className="ess-panel">
-              <div className="ess-panel-header px-3 py-1.5 text-xs font-bold">3. Markers, Ticks & Label Style</div>
-              <div className="p-3 space-y-2 text-xs">
-                <div className="grid grid-cols-2 gap-1.5">
-                  <label className="flex items-center gap-1.5 cursor-pointer">
-                    <input type="checkbox" checked={createPoints} onChange={(e) => setCreatePoints(e.target.checked)} />
-                    Chainage Points
-                  </label>
-                  <label className="flex items-center gap-1.5 cursor-pointer">
-                    <input type="checkbox" checked={createMarkers} onChange={(e) => setCreateMarkers(e.target.checked)} />
-                    Point Markers
-                  </label>
-                  <label className="flex items-center gap-1.5 cursor-pointer">
-                    <input type="checkbox" checked={createLabels} onChange={(e) => setCreateLabels(e.target.checked)} />
-                    Text Labels
-                  </label>
-                  <label className="flex items-center gap-1.5 cursor-pointer">
-                    <input type="checkbox" checked={createTicks} onChange={(e) => setCreateTicks(e.target.checked)} />
-                    Perpendicular Ticks
-                  </label>
-                </div>
+              <button
+                type="button"
+                onClick={() => setShowAdvanced((v) => !v)}
+                className="ess-panel-header w-full px-3 py-1.5 text-xs font-bold flex items-center justify-between"
+              >
+                <span>Advanced Settings &amp; Label Style</span>
+                {showAdvanced ? <ChevronDown className="w-3.5 h-3.5" /> : <ChevronRight className="w-3.5 h-3.5" />}
+              </button>
 
-                <div className="grid grid-cols-3 gap-2 pt-1">
-                  <div>
-                    <label className="block text-[11px] font-semibold text-slate-700">Tick Len (m)</label>
-                    <input
-                      type="number"
-                      step="1"
-                      min="0.5"
-                      value={tickLength}
-                      onChange={(e) => setTickLength(parseFloat(e.target.value) || 5)}
-                      className="ess-input w-full font-mono text-xs"
-                    />
+              {showAdvanced && (
+                <div className="p-3 space-y-2 text-xs">
+                  <div className="p-2 rounded bg-blue-50 border border-blue-200 text-[11px] text-blue-950 flex items-start gap-1.5">
+                    <Info className="w-3.5 h-3.5 text-blue-700 shrink-0 mt-0.5" />
+                    <span>Chainage stations are computed using 2D horizontal plan distance only.</span>
                   </div>
-                  <div>
-                    <label className="block text-[11px] font-semibold text-slate-700">Text Height</label>
-                    <input
-                      type="number"
-                      step="0.5"
-                      min="0.5"
-                      value={textHeight}
-                      onChange={(e) => setTextHeight(parseFloat(e.target.value) || 2.5)}
-                      className="ess-input w-full font-mono text-xs"
-                    />
-                  </div>
-                  <div>
-                    <label className="block text-[11px] font-semibold text-slate-700">Layer</label>
-                    <input
-                      type="text"
-                      value={layer}
-                      onChange={(e) => setLayer(e.target.value)}
-                      className="ess-input w-full font-mono text-xs"
-                    />
-                  </div>
-                </div>
 
-                <div className="grid grid-cols-2 gap-2">
-                  <div>
-                    <label className="block text-[11px] font-semibold text-slate-700">Label Rotation</label>
-                    <select
-                      value={rotationMode}
-                      onChange={(e) => setRotationMode(e.target.value as 'Perpendicular' | 'Parallel' | 'Fixed')}
-                      className="ess-input w-full text-xs"
-                    >
-                      <option value="Perpendicular">Perpendicular</option>
-                      <option value="Parallel">Parallel to Alignment</option>
-                      <option value="Fixed">Fixed Angle (°)</option>
-                    </select>
-                  </div>
-                  <div>
-                    <label className="block text-[11px] font-semibold text-slate-700">
-                      {rotationMode === 'Fixed' ? 'Fixed Angle (°)' : 'Color'}
+                  <div className="grid grid-cols-2 gap-1.5">
+                    <label className="flex items-center gap-1.5 cursor-pointer">
+                      <input type="checkbox" checked={createPoints} onChange={(e) => setCreatePoints(e.target.checked)} />
+                      Chainage Points
                     </label>
-                    {rotationMode === 'Fixed' ? (
+                    <label className="flex items-center gap-1.5 cursor-pointer">
+                      <input type="checkbox" checked={createMarkers} onChange={(e) => setCreateMarkers(e.target.checked)} />
+                      Point Markers
+                    </label>
+                    <label className="flex items-center gap-1.5 cursor-pointer">
+                      <input type="checkbox" checked={createLabels} onChange={(e) => setCreateLabels(e.target.checked)} />
+                      Text Labels
+                    </label>
+                    <label className="flex items-center gap-1.5 cursor-pointer">
+                      <input type="checkbox" checked={createTicks} onChange={(e) => setCreateTicks(e.target.checked)} />
+                      Perpendicular Ticks
+                    </label>
+                  </div>
+
+                  <div className="grid grid-cols-3 gap-2 pt-1">
+                    <div>
+                      <label className="block text-[11px] font-semibold text-slate-700">Tick Len (m)</label>
                       <input
                         type="number"
-                        value={fixedAngle}
-                        onChange={(e) => setFixedAngle(parseFloat(e.target.value) || 0)}
+                        step="1"
+                        min="0.5"
+                        value={tickLength}
+                        onChange={(e) => setTickLength(parseFloat(e.target.value) || 5)}
                         className="ess-input w-full font-mono text-xs"
                       />
-                    ) : (
+                    </div>
+                    <div>
+                      <label className="block text-[11px] font-semibold text-slate-700">Text Height</label>
+                      <input
+                        type="number"
+                        step="0.5"
+                        min="0.5"
+                        value={textHeight}
+                        onChange={(e) => setTextHeight(parseFloat(e.target.value) || 2.5)}
+                        className="ess-input w-full font-mono text-xs"
+                      />
+                    </div>
+                    <div>
+                      <label className="block text-[11px] font-semibold text-slate-700">Layer</label>
+                      <input
+                        type="text"
+                        value={layer}
+                        onChange={(e) => setLayer(e.target.value)}
+                        className="ess-input w-full font-mono text-xs"
+                      />
+                    </div>
+                  </div>
+
+                  <div className="grid grid-cols-2 gap-2">
+                    <div>
+                      <label className="block text-[11px] font-semibold text-slate-700">Label Rotation</label>
                       <select
-                        value={color}
-                        onChange={(e) => setColor(e.target.value as CadColorName)}
+                        value={rotationMode}
+                        onChange={(e) => setRotationMode(e.target.value as 'Perpendicular' | 'Parallel' | 'Fixed')}
                         className="ess-input w-full text-xs"
                       >
-                        {(Object.keys(CAD_COLOR_MAP) as CadColorName[]).map((c) => (
-                          <option key={c} value={c}>
-                            {c}
-                          </option>
-                        ))}
+                        <option value="Perpendicular">Perpendicular</option>
+                        <option value="Parallel">Parallel to Alignment</option>
+                        <option value="Fixed">Fixed Angle (°)</option>
                       </select>
-                    )}
+                    </div>
+                    <div>
+                      <label className="block text-[11px] font-semibold text-slate-700">
+                        {rotationMode === 'Fixed' ? 'Fixed Angle (°)' : 'Color'}
+                      </label>
+                      {rotationMode === 'Fixed' ? (
+                        <input
+                          type="number"
+                          value={fixedAngle}
+                          onChange={(e) => setFixedAngle(parseFloat(e.target.value) || 0)}
+                          className="ess-input w-full font-mono text-xs"
+                        />
+                      ) : (
+                        <select
+                          value={color}
+                          onChange={(e) => setColor(e.target.value as CadColorName)}
+                          className="ess-input w-full text-xs"
+                        >
+                          {(Object.keys(CAD_COLOR_MAP) as CadColorName[]).map((c) => (
+                            <option key={c} value={c}>
+                              {c}
+                            </option>
+                          ))}
+                        </select>
+                      )}
+                    </div>
                   </div>
                 </div>
-              </div>
+              )}
             </div>
           </div>
 
-          {/* RIGHT 8 COLS: Alignment Preview + Chainage Data Table */}
+          {/* RIGHT 8 COLS: View Switcher + Alignment Preview + Longitudinal Section Profile + Chainage Table */}
           <div className="xl:col-span-8 flex flex-col gap-2.5">
-            <CadCanvas
-              title="Alignment Preview (AutoCAD — 2D Plan Chainage)"
-              polylines={
-                alignmentVertices.length >= 2
-                  ? [{ points: alignmentVertices, color: 'Yellow', closed: alignmentClosed, strokeWidth: 2.6 }]
-                  : []
-              }
-              lines={previewTickLines}
-              points={previewPoints}
-              heightClass="h-[235px]"
-            />
+            {/* Compact Desktop View Switcher */}
+            <div className="ess-panel px-2.5 py-1.5 flex flex-wrap items-center justify-between gap-2 text-xs">
+              <div className="flex items-center gap-1.5">
+                <span className="text-[11px] font-bold text-slate-700 mr-1">Workspace View:</span>
+                <div className="inline-flex rounded border border-slate-300 bg-slate-100 p-0.5">
+                  {(
+                    [
+                      { id: 'split', label: 'Plan + Longitudinal Profile' },
+                      { id: 'profile', label: 'Profile Focus' },
+                      { id: 'plan', label: '2D Plan Focus' },
+                    ] as const
+                  ).map((tab) => (
+                    <button
+                      key={tab.id}
+                      type="button"
+                      onClick={() => setViewMode(tab.id)}
+                      className={`px-2.5 py-1 rounded text-[11px] font-semibold transition-colors ${
+                        viewMode === tab.id
+                          ? 'bg-[#0e3875] text-white shadow-xs'
+                          : 'text-slate-700 hover:bg-white'
+                      }`}
+                    >
+                      {tab.label}
+                    </button>
+                  ))}
+                </div>
+              </div>
+              <span className="text-[11px] font-mono tabular-nums text-slate-600">
+                {stations.length} stations · {totalPlanLength.toFixed(2)} m plan length
+              </span>
+            </div>
+
+            {viewMode !== 'profile' && (
+              <CadCanvas
+                title="Alignment Preview (AutoCAD — 2D Plan Chainage)"
+                polylines={
+                  alignmentVertices.length >= 2
+                    ? [{ points: alignmentVertices, color: 'Yellow', closed: alignmentClosed, strokeWidth: 2.6 }]
+                    : []
+                }
+                lines={previewTickLines}
+                points={previewPoints}
+                heightClass={viewMode === 'plan' ? 'h-[320px]' : 'h-[205px]'}
+              />
+            )}
+
+            {viewMode !== 'plan' && (
+              <ChainageLongitudinalProfile
+                profile={longitudinalProfile}
+                alignmentTitle={alignmentTitle}
+                heightPx={viewMode === 'profile' ? 320 : 210}
+                selectedStationIndex={selectedStationIndex}
+                onSelectStationIndex={setSelectedStationIndex}
+                showDesignLine={showDesignLine}
+                onToggleDesignLine={(enabled) => {
+                  setShowDesignLine(enabled);
+                  if (enabled && stations.length > 0 && designStartRlInput.trim() === '') {
+                    setDesignStartRlInput(stations[0].elevation.toFixed(3));
+                  }
+                }}
+                designStartRlInput={designStartRlInput}
+                onDesignStartRlChange={setDesignStartRlInput}
+                designGradePctInput={designGradePctInput}
+                onDesignGradePctChange={setDesignGradePctInput}
+                onSyncDesignToGroundStart={() => {
+                  if (stations.length > 0) {
+                    setDesignStartRlInput(stations[0].elevation.toFixed(3));
+                  }
+                }}
+              />
+            )}
 
             <div className="ess-panel flex flex-col overflow-hidden">
               <div className="ess-panel-header px-3 py-1.5 flex items-center justify-between">
                 <span className="text-xs font-bold">Generated Chainage Data ({stations.length} Stations)</span>
-                <span className="text-[11px] font-mono text-amber-200">
+                <span className="text-[11px] font-mono tabular-nums text-amber-200">
                   Total 2D Plan Length: {totalPlanLength.toFixed(3)} m
                 </span>
               </div>
-              <div className="overflow-auto h-[230px]">
+              <div className="overflow-auto h-[215px]">
                 <table className="ess-grid">
                   <thead>
                     <tr>
@@ -646,22 +816,52 @@ export const Tool06ChainageGenerator: React.FC = () => {
                       <th className="text-right">Easting (m)</th>
                       <th className="text-right">Northing (m)</th>
                       <th className="text-right">Level (m)</th>
+                      <th className="text-right">Grade (%)</th>
                       <th className="text-right">Segment (m)</th>
                       <th className="text-right">Cumulative (m)</th>
                     </tr>
                   </thead>
                   <tbody>
-                    {stations.map((s) => (
-                      <tr key={s.index}>
-                        <td className="text-center font-mono text-[11px]">{s.index}</td>
-                        <td className="font-mono font-bold text-blue-900">{s.chainageLabel}</td>
-                        <td className="text-right font-mono">{s.easting.toFixed(3)}</td>
-                        <td className="text-right font-mono">{s.northing.toFixed(3)}</td>
-                        <td className="text-right font-mono">{s.elevation.toFixed(3)}</td>
-                        <td className="text-right font-mono">{s.index === 1 ? '-' : s.segmentLength.toFixed(3)}</td>
-                        <td className="text-right font-mono font-semibold">{s.cumulativeLength.toFixed(3)}</td>
-                      </tr>
-                    ))}
+                    {longitudinalProfile.points.map((pt, idx) => {
+                      const s = stations[idx];
+                      const isSelected = selectedStationIndex === pt.index;
+                      return (
+                        <tr
+                          key={pt.index}
+                          onClick={() => setSelectedStationIndex(isSelected ? null : pt.index)}
+                          className={`cursor-pointer ${
+                            isSelected ? 'bg-amber-50 ring-1 ring-inset ring-amber-400' : ''
+                          }`}
+                        >
+                          <td className="text-center font-mono text-[11px]">{pt.index}</td>
+                          <td className="font-mono font-bold text-blue-900">{pt.chainageLabel}</td>
+                          <td className="text-right font-mono tabular-nums">{pt.easting.toFixed(3)}</td>
+                          <td className="text-right font-mono tabular-nums">{pt.northing.toFixed(3)}</td>
+                          <td className="text-right font-mono tabular-nums">{pt.groundElevation.toFixed(3)}</td>
+                          <td
+                            className={`text-right font-mono tabular-nums ${
+                              pt.gradePct === null
+                                ? 'text-slate-400'
+                                : pt.gradePct > 0
+                                ? 'text-emerald-700 font-semibold'
+                                : pt.gradePct < 0
+                                ? 'text-rose-700 font-semibold'
+                                : 'text-slate-600'
+                            }`}
+                          >
+                            {pt.gradePct === null
+                              ? '-'
+                              : `${pt.gradePct >= 0 ? '+' : ''}${pt.gradePct.toFixed(2)}%`}
+                          </td>
+                          <td className="text-right font-mono tabular-nums">
+                            {pt.index === 1 ? '-' : s.segmentLength.toFixed(3)}
+                          </td>
+                          <td className="text-right font-mono tabular-nums font-semibold">
+                            {s.cumulativeLength.toFixed(3)}
+                          </td>
+                        </tr>
+                      );
+                    })}
                   </tbody>
                 </table>
               </div>
@@ -718,6 +918,14 @@ export const Tool06ChainageGenerator: React.FC = () => {
           >
             <FileSpreadsheet className="w-3.5 h-3.5" />
             Export to Excel
+          </button>
+          <button
+            type="button"
+            onClick={handleExportPdf}
+            className="ess-btn-blue px-3 py-2 rounded-md text-xs font-semibold flex items-center gap-1.5"
+          >
+            <FileDown className="w-3.5 h-3.5" />
+            Export PDF
           </button>
           <button
             type="button"

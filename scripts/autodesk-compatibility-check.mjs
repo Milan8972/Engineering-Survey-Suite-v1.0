@@ -9,10 +9,6 @@ const requiredModules = [
   'src/services/autodesk/CoordinateAndUnitServices.ts',
   'src/services/autodesk/AutodeskTransactionService.ts',
   'src/services/autodesk/AutodeskLoggingService.ts',
-  'src/services/autolisp/AutoLispIntegrationManager.ts',
-  'src/services/autolisp/AutoLispGeneratorService.ts',
-  'src/services/autolisp/AutoLispExecutionService.ts',
-  'src/services/autolisp/AutoLispTemplateManager.ts',
 ];
 
 for (const rel of requiredModules) {
@@ -42,4 +38,4 @@ if (hits.length > 0) {
   process.exit(1);
 }
 
-console.log('[verify-autodesk] PASS: Central Autodesk & AutoLISP adapter modules verified. No proprietary Autodesk assemblies bundled; standard CI runner operates safely without local CAD host.');
+console.log('[verify-autodesk] PASS: Central Autodesk & Civil 3D adapter modules verified. No proprietary Autodesk assemblies bundled; standard CI runner operates safely without local CAD host.');

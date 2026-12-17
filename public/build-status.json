@@ -1,5 +1,5 @@
 {
-  "generatedAt": "2026-12-17T08:39:19.163Z",
+  "generatedAt": "2026-12-17T12:39:15.313Z",
   "applicationName": "Engineering Survey Suite",
   "version": "1.0.0",
   "assemblyVersion": "1.0.0.0",
@@ -11,7 +11,7 @@
   "branch": "local-workspace",
   "nodeVersion": "v22.24.0",
   "buildStatus": "Compiled (dist/ verified)",
-  "testStatus": "Passed 17 tests (2 gated desktop tests skipped) on linux/x64",
+  "testStatus": "Not run in this workspace pass (run npm test)",
   "windowsExeAvailable": false,
   "windowsInstallerAvailable": false,
   "windowsPackageAvailable": true,
@@ -20,7 +20,7 @@
   "androidAabAvailable": false,
   "windowsPackageStatus": "Packaged portable ZIP (EngineeringSurveySuite-Portable.zip)",
   "windowsPackageName": "EngineeringSurveySuite-Portable.zip",
-  "windowsPackageSha256": "fa1dacc7c83886098cd26b89f4ef3d1863764e108dcc4b6197e4596634ac4183  EngineeringSurveySuite-Portable.zip",
+  "windowsPackageSha256": "e106a6f5ce4b9c5e029a4c6dc62053b309aa3f905f33bff6e943b133c15e465e  EngineeringSurveySuite-Portable.zip",
   "workflowsConfigured": [
     ".github/workflows/android-build.yml",
     ".github/workflows/windows-ci.yml",
@@ -30,7 +30,7 @@
   ],
   "testArchitecture": {
     "tier1UnitAndExcel": "tests/unit/tools-and-survey.test.ts + tests/unit/excel-integration.test.ts + tests/unit/progress-and-large-batch.test.ts",
-    "tier2MockAutodesk": "tests/integration/autodesk-autolisp.mock.test.ts (Simulated Workspace Adapter)",
+    "tier2MockAutodesk": "tests/integration/autodesk.mock.test.ts (Simulated Workspace Adapter)",
     "tier3RealAutoCAD": "Gated by ESS_REAL_AUTOCAD=1 (Skipped on standard GitHub runner)",
     "tier4RealCivil3D": "Gated by ESS_REAL_CIVIL3D=1 (Skipped on standard GitHub runner)"
   },

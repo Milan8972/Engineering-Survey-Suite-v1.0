@@ -110,7 +110,7 @@ const statusPayload = {
   ],
   testArchitecture: {
     tier1UnitAndExcel: 'tests/unit/tools-and-survey.test.ts + tests/unit/excel-integration.test.ts + tests/unit/progress-and-large-batch.test.ts',
-    tier2MockAutodesk: 'tests/integration/autodesk-autolisp.mock.test.ts (Simulated Workspace Adapter)',
+    tier2MockAutodesk: 'tests/integration/autodesk.mock.test.ts (Simulated Workspace Adapter)',
     tier3RealAutoCAD: 'Gated by ESS_REAL_AUTOCAD=1 (Skipped on standard GitHub runner)',
     tier4RealCivil3D: 'Gated by ESS_REAL_CIVIL3D=1 (Skipped on standard GitHub runner)',
   },

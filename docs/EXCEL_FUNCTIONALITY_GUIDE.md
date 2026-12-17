@@ -1,7 +1,7 @@
 # Microsoft Excel Integration Guide
 
 ## 1. Central Excel Architecture (19 Named Services)
-All 13 engineering tools share one unified Excel subsystem in `src/services/excel/`:
+All 10 engineering tools share one unified Excel subsystem in `src/services/excel/`:
 - `ExcelIntegrationManager` — Central facade, multi-workbook state, tool payload handoffs (`openFromToolPayload`)
 - `ExcelImportService` — `.xlsx`, `.xls`, `.csv`, `.txt` parsing, configurable delimiters/header/data rows, duplicate detection, 10,000–50,000+ row ingestion
 - `ExcelExportService` — Real OOXML `.xlsx` packaging via `JSZip` + `.csv` export

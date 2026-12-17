@@ -13,9 +13,9 @@
 ## 2. 4-Tier Separated Testing Policy
 
 1. **Tier 1 — Standard Unit Tests (`tests/unit/*.test.ts`):**
-   Pure TypeScript/math tests (coordinates, distances, chainage, Auto Level HI/Rise&Fall, Excel OOXML & 10K–50K datasets, Project Manager JSON, Survey Validator). Always runs on CI.
-2. **Tier 2 — Mock Autodesk & AutoLISP Integration Tests (`tests/integration/autodesk-autolisp.mock.test.ts`):**
-   Tests the `AutodeskIntegrationManager` & `AutoLispIntegrationManager` contracts, Read-Only transaction locks, DXF/LandXML serialization, `.LSP` generation across all 13 tools, syntax traps, untrusted load blocking, and COM-unavailable rejection. Always runs on CI and is explicitly labeled **Simulated / Mock Adapter**.
+   Pure TypeScript/math tests (coordinates, distances, chainage, Excel OOXML & 10K–50K datasets, shared project metadata JSON validation). Always runs on CI.
+2. **Tier 2 — Mock Autodesk Integration Tests (`tests/integration/autodesk.mock.test.ts`):**
+   Tests the `AutodeskIntegrationManager` contracts, Read-Only transaction locks, DXF/LandXML serialization, and COM-unavailable rejection. Always runs on CI and is explicitly labeled **Simulated / Mock Adapter**.
 3. **Tier 3 — Real AutoCAD Integration Tests (Desktop Only):**
    Gated behind environment flag `ESS_REAL_AUTOCAD=1` on a licensed Windows machine with AutoCAD installed. Skipped cleanly on standard GitHub Actions runners (`windows-latest`) so CI never requires proprietary AutoCAD binaries.
 4. **Tier 4 — Real Civil 3D Integration Tests (Desktop Only):**

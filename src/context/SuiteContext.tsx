@@ -1,5 +1,9 @@
 import React, { createContext, useCallback, useContext, useEffect, useRef, useState } from 'react';
-import { OperationProgressSnapshot } from '../services/progressUtils';
+import {
+  computeOperationTelemetry,
+  OperationProgressPatch,
+  OperationProgressSnapshot,
+} from '../services/progressUtils';
 import { createSampleCadDrawing, DEFAULT_SETTINGS, TOOLS_CATALOG } from '../data/toolsCatalog';
 import { AutodeskIntegrationManager, AutodeskManagerStatus } from '../services/autodesk/AutodeskIntegrationManager';
 import { AutodeskTransactionService, PendingDrawingModification, TransactionRecord } from '../services/autodesk/AutodeskTransactionService';
@@ -16,7 +20,6 @@ import {
   ProjectFileEntry,
   sanitizeFolderName,
 } from '../services/projectManagerService';
-import { ValidatedRecordResult } from '../services/surveyValidatorService';
 import {
   AppRoute,
   CadDrawing,
@@ -30,8 +33,6 @@ import {
 
 const STORAGE_KEYS = {
   SETTINGS: 'ess_v1_settings',
-  FAVORITES: 'ess_v1_favorites',
-  RECENT: 'ess_v1_recent',
   REPORTS: 'ess_v1_reports',
   PROJECT: 'ess_v1_project',
   PROJECTS_REPO: 'ess_v1_projects_repo',
@@ -49,14 +50,6 @@ export interface ProjectMetadata {
   notes: string;
 }
 
-export interface SharedValidatedDataset {
-  sourceFileName: string;
-  surveyType: string;
-  crsLabel: string;
-  validatedAt: string;
-  validRecords: ValidatedRecordResult[];
-}
-
 export interface CodeModalState {
   title: string;
   subtitle: string;
@@ -70,13 +63,10 @@ interface SuiteContextValue {
   previousRoute: AppRoute;
   navigate: (next: AppRoute) => void;
   goBack: () => void;
-  favorites: ToolId[];
-  toggleFavorite: (id: ToolId) => void;
-  recentTools: ToolId[];
   settings: SuiteSettings;
   updateSettings: (next: SuiteSettings) => void;
   resetSettings: () => void;
-  // Tool 12 Project Manager state & actions
+  // Active project workspace state & actions
   projects: EngineeringProject[];
   activeProject: EngineeringProject;
   recentProjectIds: string[];
@@ -99,12 +89,12 @@ interface SuiteContextValue {
     note?: string;
     textContent?: string;
   }) => void;
+  projectManagerIntent: 'dashboard' | 'create' | null;
+  clearProjectManagerIntent: () => void;
+  openProjectManager: (intent?: 'dashboard' | 'create') => void;
   // Legacy shim synced with activeProject
   project: ProjectMetadata;
   updateProject: (next: ProjectMetadata) => void;
-  // Tool 13 Survey Data Validator shared clean output
-  validatedDataset: SharedValidatedDataset | null;
-  setValidatedDataset: (ds: SharedValidatedDataset | null) => void;
   drawing: CadDrawing;
   loadDrawing: (drawing: CadDrawing) => void;
   resetSampleDrawing: () => void;
@@ -130,21 +120,32 @@ interface SuiteContextValue {
   confirmDialog: ConfirmDialogState | null;
   requestConfirm: (dialog: ConfirmDialogState) => void;
   closeConfirm: () => void;
-  activeModal: 'help' | 'about' | 'sample-data' | 'open-excel' | 'open-dxf' | 'shortcuts' | null;
-  setActiveModal: (modal: 'help' | 'about' | 'sample-data' | 'open-excel' | 'open-dxf' | 'shortcuts' | null) => void;
+  activeModal: 'help' | 'open-dxf' | 'shortcuts' | 'projects' | null;
+  setActiveModal: (modal: 'help' | 'open-dxf' | 'shortcuts' | 'projects' | null) => void;
+  theme: 'dark' | 'light';
+  toggleTheme: () => void;
+  setTheme: (theme: 'dark' | 'light') => void;
+  cadGridEnabled: boolean;
+  setCadGridEnabled: React.Dispatch<React.SetStateAction<boolean>>;
+  cadSnapEnabled: boolean;
+  setCadSnapEnabled: React.Dispatch<React.SetStateAction<boolean>>;
   codeModal: CodeModalState | null;
   setCodeModal: (modal: CodeModalState | null) => void;
-  autoLispModalToolId: ToolId | null;
-  setAutoLispModalToolId: (toolId: ToolId | null) => void;
-  selectedAutoLispToolId: ToolId;
-  setSelectedAutoLispToolId: (toolId: ToolId) => void;
-  openAutoLispForTool: (toolId: ToolId, openFullManager?: boolean) => void;
   statusMessage: string;
   setStatusMessage: (msg: string) => void;
   operationProgress: OperationProgressSnapshot | null;
-  startOperation: (opts: { title: string; stage: string; totalRecords?: number; cancellable?: boolean; sublabel?: string }) => AbortSignal;
-  updateOperation: (patch: Partial<Pick<OperationProgressSnapshot, 'stage' | 'pct' | 'processedRecords' | 'totalRecords' | 'ratePerSec' | 'sublabel'>>) => void;
-  finishOperation: () => void;
+  startOperation: (opts: {
+    title: string;
+    stage: string;
+    phaseLabel?: string;
+    stages?: Array<{ id: string; label: string }>;
+    totalRecords?: number;
+    cancellable?: boolean;
+    sublabel?: string;
+    statusDetail?: string;
+  }) => AbortSignal;
+  updateOperation: (patch: OperationProgressPatch) => void;
+  finishOperation: (finalDetail?: string) => void;
   cancelOperation: () => void;
 }
 
@@ -163,84 +164,140 @@ function safeLoadJson<T>(key: string, fallback: T): T {
 export const SuiteProvider: React.FC<{ children: React.ReactNode }> = ({ children }) => {
   const [route, setRoute] = useState<AppRoute>('dashboard');
   const [previousRoute, setPreviousRoute] = useState<AppRoute>('dashboard');
-  const [autoLispModalToolId, setAutoLispModalToolId] = useState<ToolId | null>(null);
-  const [selectedAutoLispToolId, setSelectedAutoLispToolId] = useState<ToolId>('tool-01');
-
-  const openAutoLispForTool = useCallback((toolId: ToolId, openFullManager = false) => {
-    setSelectedAutoLispToolId(toolId);
-    if (openFullManager) {
-      setAutoLispModalToolId(null);
-      setRoute('autolisp-manager');
-    } else {
-      setAutoLispModalToolId(toolId);
-    }
-  }, []);
 
   const [operationProgress, setOperationProgress] = useState<OperationProgressSnapshot | null>(null);
   const opAbortRef = useRef<AbortController | null>(null);
+  const opClearTimerRef = useRef<ReturnType<typeof setTimeout> | null>(null);
+  const activeOpIdRef = useRef<string | null>(null);
+
+  const hasActiveOperation = Boolean(operationProgress);
+  useEffect(() => {
+    if (!hasActiveOperation) return;
+    const ticker = setInterval(() => {
+      setOperationProgress((prev) => {
+        if (!prev || prev.phaseState !== 'running') return prev;
+        return computeOperationTelemetry(prev, {}, Date.now());
+      });
+    }, 100);
+    return () => clearInterval(ticker);
+  }, [hasActiveOperation]);
+
+  useEffect(() => {
+    return () => {
+      if (opClearTimerRef.current) clearTimeout(opClearTimerRef.current);
+    };
+  }, []);
 
   const startOperation = useCallback(
-    (opts: { title: string; stage: string; totalRecords?: number; cancellable?: boolean; sublabel?: string }): AbortSignal => {
+    (opts: {
+      title: string;
+      stage: string;
+      phaseLabel?: string;
+      stages?: Array<{ id: string; label: string }>;
+      totalRecords?: number;
+      cancellable?: boolean;
+      sublabel?: string;
+      statusDetail?: string;
+    }): AbortSignal => {
+      if (opClearTimerRef.current) {
+        clearTimeout(opClearTimerRef.current);
+        opClearTimerRef.current = null;
+      }
       opAbortRef.current?.abort();
       const ctrl = new AbortController();
       opAbortRef.current = ctrl;
       const now = Date.now();
+      const opId = `op-${now}-${Math.random().toString(36).slice(2, 6)}`;
+      activeOpIdRef.current = opId;
+
+      const stageDefs =
+        opts.stages && opts.stages.length > 0
+          ? opts.stages
+          : [{ id: 'stage-1', label: opts.stage }];
+
       setOperationProgress({
-        id: `op-${now}`,
+        id: opId,
         title: opts.title,
         stage: opts.stage,
+        phaseLabel: opts.phaseLabel,
         pct: 4,
+        stagePct: 4,
+        stageIndex: 1,
+        stageCount: stageDefs.length,
+        stages: stageDefs.map((s, idx) => ({
+          id: s.id,
+          label: s.label,
+          status: idx === 0 ? 'active' : 'pending',
+          pct: idx === 0 ? 4 : 0,
+          detail: idx === 0 ? opts.statusDetail : undefined,
+        })),
         processedRecords: 0,
         totalRecords: opts.totalRecords ?? 0,
         startedAtMs: now,
         elapsedMs: 0,
+        etaMs: null,
         ratePerSec: 0,
+        instantRatePerSec: 0,
+        peakRatePerSec: 0,
+        lastSampleAtMs: now,
+        lastSampleProcessed: 0,
         cancellable: opts.cancellable ?? true,
         sublabel: opts.sublabel,
+        statusDetail: opts.statusDetail,
+        phaseState: 'running',
       });
       return ctrl.signal;
     },
     []
   );
 
-  const updateOperation = useCallback(
-    (patch: Partial<Pick<OperationProgressSnapshot, 'stage' | 'pct' | 'processedRecords' | 'totalRecords' | 'ratePerSec' | 'sublabel'>>) => {
-      setOperationProgress((prev) => {
-        if (!prev) return null;
-        const elapsedMs = Date.now() - prev.startedAtMs;
-        const processed = patch.processedRecords ?? prev.processedRecords;
-        const computedRate =
-          patch.ratePerSec ??
-          (processed > 0 && elapsedMs > 50 ? Math.round((processed / elapsedMs) * 1000) : prev.ratePerSec);
-        return {
-          ...prev,
-          ...patch,
-          elapsedMs,
-          ratePerSec: computedRate,
-        };
-      });
-    },
-    []
-  );
+  const updateOperation = useCallback((patch: OperationProgressPatch) => {
+    setOperationProgress((prev) => {
+      if (!prev) return null;
+      return computeOperationTelemetry(prev, patch, Date.now());
+    });
+  }, []);
 
-  const finishOperation = useCallback(() => {
+  const finishOperation = useCallback((finalDetail?: string) => {
+    const finishedOpId = activeOpIdRef.current;
     opAbortRef.current = null;
-    setOperationProgress(null);
+    if (opClearTimerRef.current) {
+      clearTimeout(opClearTimerRef.current);
+      opClearTimerRef.current = null;
+    }
+
+    setOperationProgress((prev) => {
+      if (!prev) return null;
+      return computeOperationTelemetry(
+        prev,
+        {
+          pct: 100,
+          stagePct: 100,
+          stageIndex: prev.stageCount,
+          processedRecords: prev.totalRecords > 0 ? prev.totalRecords : prev.processedRecords,
+          statusDetail: finalDetail || 'Computation complete — committing results',
+          phaseState: 'completing',
+        },
+        Date.now()
+      );
+    });
+
+    opClearTimerRef.current = setTimeout(() => {
+      setOperationProgress((prev) => (prev && prev.id === finishedOpId ? null : prev));
+      opClearTimerRef.current = null;
+    }, 280);
   }, []);
 
   const cancelOperation = useCallback(() => {
+    if (opClearTimerRef.current) {
+      clearTimeout(opClearTimerRef.current);
+      opClearTimerRef.current = null;
+    }
+    activeOpIdRef.current = null;
     opAbortRef.current?.abort();
     opAbortRef.current = null;
     setOperationProgress(null);
   }, []);
-
-  const [favorites, setFavorites] = useState<ToolId[]>(() =>
-    safeLoadJson<ToolId[]>(STORAGE_KEYS.FAVORITES, ['tool-01', 'tool-02', 'tool-06', 'tool-10', 'tool-11'])
-  );
-
-  const [recentTools, setRecentTools] = useState<ToolId[]>(() =>
-    safeLoadJson<ToolId[]>(STORAGE_KEYS.RECENT, ['tool-01', 'tool-02', 'tool-04', 'tool-11'])
-  );
 
   const [settings, setSettings] = useState<SuiteSettings>(() => ({
     ...DEFAULT_SETTINGS,
@@ -288,7 +345,6 @@ export const SuiteProvider: React.FC<{ children: React.ReactNode }> = ({ childre
   const [recentProjectIds, setRecentProjectIds] = useState<string[]>(() =>
     safeLoadJson<string[]>(STORAGE_KEYS.RECENT_PROJECTS, [initialRepoState.list[0].id])
   );
-  const [validatedDataset, setValidatedDataset] = useState<SharedValidatedDataset | null>(null);
 
   const activeProject =
     projects.find((p) => p.id === activeProjectId) || projects[0] || createInitialProjectsRepository()[0];
@@ -321,7 +377,7 @@ export const SuiteProvider: React.FC<{ children: React.ReactNode }> = ({ childre
         toolId: 'suite',
         toolName: 'Workspace Initialized',
         title: 'Sample Corridor DXF Loaded (NH-16_Survey_Corridor.dxf)',
-        summary: '17 CAD entities across 7 layers + Civil 3D Corridor/TIN/COGO objects ready via Central Autodesk Integration Manager.',
+        summary: '17 CAD entities across 7 layers + Civil 3D Corridor/TIN/COGO objects ready for CAD and Civil 3D workflows.',
         recordCount: 17,
         status: 'Success',
         details: [
@@ -335,25 +391,25 @@ export const SuiteProvider: React.FC<{ children: React.ReactNode }> = ({ childre
 
   const [toasts, setToasts] = useState<ToastMessage[]>([]);
   const [confirmDialog, setConfirmDialog] = useState<ConfirmDialogState | null>(null);
-  const [activeModal, setActiveModal] = useState<'help' | 'about' | 'sample-data' | 'open-excel' | 'open-dxf' | 'shortcuts' | null>(null);
+  const [activeModal, setActiveModal] = useState<
+    'help' | 'open-dxf' | 'shortcuts' | 'projects' | null
+  >(null);
   const [codeModal, setCodeModal] = useState<CodeModalState | null>(null);
   const [statusMessage, setStatusMessage] = useState<string>('Ready');
+  const [cadGridEnabled, setCadGridEnabled] = useState<boolean>(true);
+  const [cadSnapEnabled, setCadSnapEnabled] = useState<boolean>(true);
+  const [projectManagerIntent, setProjectManagerIntent] = useState<'dashboard' | 'create' | null>(null);
+
+  const theme: 'dark' | 'light' = settings.theme === 'light' ? 'light' : 'dark';
 
   useEffect(() => {
-    try {
-      localStorage.setItem(STORAGE_KEYS.FAVORITES, JSON.stringify(favorites));
-    } catch {
-      // ignore
+    const root = document.documentElement;
+    if (theme === 'dark') {
+      root.classList.add('dark');
+    } else {
+      root.classList.remove('dark');
     }
-  }, [favorites]);
-
-  useEffect(() => {
-    try {
-      localStorage.setItem(STORAGE_KEYS.RECENT, JSON.stringify(recentTools));
-    } catch {
-      // ignore
-    }
-  }, [recentTools]);
+  }, [theme]);
 
   useEffect(() => {
     try {
@@ -418,11 +474,10 @@ export const SuiteProvider: React.FC<{ children: React.ReactNode }> = ({ childre
       setRoute(next);
       if (next.startsWith('tool-')) {
         const toolId = next as ToolId;
-        setRecentTools((prev) => [toolId, ...prev.filter((t) => t !== toolId)].slice(0, 10));
         const def = TOOLS_CATALOG.find((t) => t.id === toolId);
         if (def) setStatusMessage(`Opened Tool ${def.number} — ${def.name}`);
       } else if (next === 'bulk-processing') {
-        setStatusMessage('Opened Global Bulk Processing (Tools 01–11)');
+        setStatusMessage('Opened Global Bulk Processing (Tools 01–10)');
       } else if (next === 'autodesk-status') {
         setStatusMessage('Opened Central Autodesk Integration Status');
       } else if (next === 'import-export') {
@@ -434,6 +489,18 @@ export const SuiteProvider: React.FC<{ children: React.ReactNode }> = ({ childre
     [route]
   );
 
+  const clearProjectManagerIntent = useCallback(() => {
+    setProjectManagerIntent(null);
+  }, []);
+
+  const openProjectManager = useCallback(
+    (intent: 'dashboard' | 'create' = 'dashboard') => {
+      setProjectManagerIntent(intent);
+      setActiveModal('projects');
+    },
+    []
+  );
+
   const goBack = useCallback(() => {
     if (previousRoute && previousRoute !== route) {
       setRoute(previousRoute);
@@ -443,10 +510,6 @@ export const SuiteProvider: React.FC<{ children: React.ReactNode }> = ({ childre
     }
   }, [previousRoute, route]);
 
-  const toggleFavorite = useCallback((id: ToolId) => {
-    setFavorites((prev) => (prev.includes(id) ? prev.filter((x) => x !== id) : [...prev, id]));
-  }, []);
-
   const updateSettings = useCallback(
     (next: SuiteSettings) => {
       setSettings(next);
@@ -454,6 +517,19 @@ export const SuiteProvider: React.FC<{ children: React.ReactNode }> = ({ childre
     },
     [notify]
   );
+
+  const setTheme = useCallback((nextTheme: 'dark' | 'light') => {
+    setSettings((prev) => ({ ...prev, theme: nextTheme }));
+    setStatusMessage(`Switched UI theme to ${nextTheme === 'dark' ? 'Professional Dark' : 'Professional Light'}`);
+  }, []);
+
+  const toggleTheme = useCallback(() => {
+    setSettings((prev) => {
+      const nextTheme = prev.theme === 'light' ? 'dark' : 'light';
+      setStatusMessage(`Switched UI theme to ${nextTheme === 'dark' ? 'Professional Dark' : 'Professional Light'}`);
+      return { ...prev, theme: nextTheme };
+    });
+  }, []);
 
   const resetSettings = useCallback(() => {
     setSettings(DEFAULT_SETTINGS);
@@ -466,8 +542,8 @@ export const SuiteProvider: React.FC<{ children: React.ReactNode }> = ({ childre
       if (!target) return;
       setActiveProjectId(id);
       setRecentProjectIds((prev) => [id, ...prev.filter((x) => x !== id)].slice(0, 10));
-      AutodeskIntegrationManager.logging.record('INFO', 'SYSTEM', 'Tool 12', `Activated project "${target.projectName}" (${target.projectId}).`);
-      notify('success', 'Project Opened', `"${target.projectName}" (${target.projectId}) is now the active suite project.`);
+      AutodeskIntegrationManager.logging.record('INFO', 'SYSTEM', 'Projects', `Activated project "${target.projectName}" (${target.projectId}).`);
+      notify('success', 'Project Opened', `"${target.projectName}" is now the active project.`);
     },
     [notify, projects]
   );
@@ -480,10 +556,10 @@ export const SuiteProvider: React.FC<{ children: React.ReactNode }> = ({ childre
       AutodeskIntegrationManager.logging.record(
         'SUCCESS',
         'SYSTEM',
-        'Tool 12',
+        'Projects',
         `Created project "${proj.projectName}" (${proj.projectId}) with ${proj.folders.length} standardized folders.`
       );
-      notify('success', 'Project Created', `"${proj.projectName}" (${proj.projectId}) created and activated.`);
+      notify('success', 'Project Created', `"${proj.projectName}" created and activated.`);
     },
     [notify]
   );
@@ -492,7 +568,7 @@ export const SuiteProvider: React.FC<{ children: React.ReactNode }> = ({ childre
     (proj: EngineeringProject) => {
       const updated = { ...proj, lastModifiedAt: new Date().toLocaleString() };
       setProjects((prev) => prev.map((p) => (p.id === updated.id ? updated : p)));
-      AutodeskIntegrationManager.logging.record('INFO', 'SYSTEM', 'Tool 12', `Updated project "${updated.projectName}" (${updated.projectId}).`);
+      AutodeskIntegrationManager.logging.record('INFO', 'SYSTEM', 'Projects', `Updated project "${updated.projectName}" (${updated.projectId}).`);
       notify('success', 'Project Saved', `Updated metadata for "${updated.projectName}".`);
     },
     [notify]
@@ -785,9 +861,9 @@ export const SuiteProvider: React.FC<{ children: React.ReactNode }> = ({ childre
       };
 
       setConfirmDialog({
-        title: `Confirm Autodesk Operation — ${plan.operationName}`,
-        message: `Drawing: "${drawing.fileName}" (${status.drawingUnits}, ${status.coordinateSystem.code}) | Adapter: ${AutodeskIntegrationManager.getAdapterLabel(status.selectedAdapter)} | Affected Objects: ${plan.affectedObjectCount} | Target Layer(s): ${plan.targetLayers.join(', ') || '0'}. ${plan.details.join(' ')}`,
-        confirmLabel: `Commit ${plan.affectedObjectCount} Object(s)`,
+        title: `Confirm CAD Update — ${plan.operationName}`,
+        message: `Drawing: "${drawing.fileName}" (${status.drawingUnits}, ${status.coordinateSystem.code}) | Objects: ${plan.affectedObjectCount} | Target Layer(s): ${plan.targetLayers.join(', ') || '0'}.`,
+        confirmLabel: `Apply ${plan.affectedObjectCount} Object(s)`,
         variant: 'primary',
         onConfirm: doCommit,
       });
@@ -863,9 +939,6 @@ export const SuiteProvider: React.FC<{ children: React.ReactNode }> = ({ childre
         previousRoute,
         navigate,
         goBack,
-        favorites,
-        toggleFavorite,
-        recentTools,
         settings,
         updateSettings,
         resetSettings,
@@ -884,10 +957,11 @@ export const SuiteProvider: React.FC<{ children: React.ReactNode }> = ({ childre
         restoreProjectsFromBackup,
         createProjectsBackupNow,
         registerProjectFile,
+        projectManagerIntent,
+        clearProjectManagerIntent,
+        openProjectManager,
         project,
         updateProject,
-        validatedDataset,
-        setValidatedDataset,
         drawing,
         loadDrawing,
         resetSampleDrawing,
@@ -910,13 +984,15 @@ export const SuiteProvider: React.FC<{ children: React.ReactNode }> = ({ childre
         closeConfirm,
         activeModal,
         setActiveModal,
+        theme,
+        toggleTheme,
+        setTheme,
+        cadGridEnabled,
+        setCadGridEnabled,
+        cadSnapEnabled,
+        setCadSnapEnabled,
         codeModal,
         setCodeModal,
-        autoLispModalToolId,
-        setAutoLispModalToolId,
-        selectedAutoLispToolId,
-        setSelectedAutoLispToolId,
-        openAutoLispForTool,
         statusMessage,
         setStatusMessage,
         operationProgress,

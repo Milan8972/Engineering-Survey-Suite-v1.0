@@ -1,9 +1,11 @@
-import React, { useEffect, useMemo, useRef, useState } from 'react';
+import React, { useEffect, useMemo, useState } from 'react';
 import {
   AlertTriangle,
+  ChevronDown,
+  ChevronRight,
   Copy,
+  FileDown,
   FileSpreadsheet,
-  FolderOpen,
   Plus,
   RefreshCw,
   Trash2,
@@ -12,7 +14,7 @@ import {
 import { useSuite } from '../../context/SuiteContext';
 import { SAMPLE_CONVERTER_POINTS } from '../../data/toolsCatalog';
 import { AutodeskIntegrationManager } from '../../services/autodesk/AutodeskIntegrationManager';
-import { CSVExportService, ExcelExportService, ExcelImportService } from '../../services/autodesk/CentralImportExportService';
+import { CSVExportService, ExcelExportService } from '../../services/autodesk/CentralImportExportService';
 import {
   latLonToUtm,
   parseDmsOrDecimal,
@@ -20,10 +22,12 @@ import {
   validateLatLon,
   validateUtm,
 } from '../../services/coordinateMath';
-import { guessColumn } from '../../services/excelService';
+import { SurveySheetBridge } from '../../services/excel';
+import { exportTableToPdf } from '../../services/pdfExportService';
 import { processInChunks } from '../../services/progressUtils';
 import { ActiveProjectBar } from '../ActiveProjectBar';
 import { CadCanvas } from '../CadCanvas';
+import { SpreadsheetDataConnector } from '../SpreadsheetDataConnector';
 import { ToolHeaderBanner } from '../ToolHeaderBanner';
 
 interface ConvInputRow {
@@ -35,7 +39,6 @@ interface ConvInputRow {
 
 export const Tool04CoordinateConverter: React.FC = () => {
   const { autodeskStatus, settings, navigate, addReport, notify, requestConfirm, startOperation, updateOperation, finishOperation } = useSuite();
-  const fileInputRef = useRef<HTMLInputElement | null>(null);
 
   const [mode, setMode] = useState<'UTM_TO_GEO' | 'GEO_TO_UTM'>('UTM_TO_GEO');
   const [geoFormat, setGeoFormat] = useState<'DD' | 'DMS'>('DD');
@@ -45,6 +48,7 @@ export const Tool04CoordinateConverter: React.FC = () => {
   const [decimals, setDecimals] = useState<number>(6);
   const [includePointId, setIncludePointId] = useState<boolean>(true);
   const [includeZone, setIncludeZone] = useState<boolean>(true);
+  const [showAdvanced, setShowAdvanced] = useState<boolean>(false);
 
   const [rows, setRows] = useState<ConvInputRow[]>(() =>
     SAMPLE_CONVERTER_POINTS.map((p) => ({ ...p }))
@@ -151,33 +155,56 @@ export const Tool04CoordinateConverter: React.FC = () => {
       return;
     }
     let active = true;
+    const transformLabel = mode === 'UTM_TO_GEO' ? 'UTM → WGS84 Lat/Lon' : 'WGS84 Lat/Lon → UTM';
     const signal = startOperation({
       title: `Tool 04 — Batch Coordinate Projection (${rows.length.toLocaleString()} pts)`,
-      stage: mode === 'UTM_TO_GEO' ? 'UTM → WGS84 Lat/Lon' : 'WGS84 Lat/Lon → UTM',
+      stage: transformLabel,
+      phaseLabel: 'WGS84 Geodetic Ellipsoid Transformation',
+      stages: [
+        { id: 'project', label: transformLabel },
+        { id: 'commit', label: 'Commit Output Matrix' },
+      ],
       totalRecords: rows.length,
+      statusDetail: `Projecting ${rows.length.toLocaleString()} coordinates (Zone ${zone}${hemisphere})...`,
       cancellable: true,
     });
     void processInChunks(
       rows,
       {
         chunkSize: 2500,
-        stageLabel: mode === 'UTM_TO_GEO' ? 'UTM → WGS84 Lat/Lon' : 'WGS84 Lat/Lon → UTM',
+        stageLabel: transformLabel,
         signal,
-        onProgress: (pct, _msg, metrics) => {
+        onProgress: (pct, detail, metrics) => {
           if (!active) return;
           updateOperation({
-            pct,
-            stage: metrics?.stage || 'Transforming Coordinates',
+            stageIndex: 1,
+            stagePct: pct,
+            pct: Math.round(pct * 0.9),
+            stage: metrics?.stage || transformLabel,
+            statusDetail: detail,
             processedRecords: metrics?.processed ?? 0,
             totalRecords: metrics?.total ?? rows.length,
             ratePerSec: metrics?.ratePerSec,
+            chunkIndex: metrics?.chunkIndex,
+            chunkCount: metrics?.chunkCount,
           });
         },
       },
       convertOneRow
     )
       .then((out) => {
-        if (active) setAsyncConverted(out);
+        if (active) {
+          updateOperation({
+            stageIndex: 2,
+            stagePct: 100,
+            pct: 98,
+            stage: 'Commit Output Matrix',
+            statusDetail: `Prepared ${out.length.toLocaleString()} projected points for inspection & export.`,
+            processedRecords: out.length,
+            totalRecords: out.length,
+          });
+          setAsyncConverted(out);
+        }
       })
       .catch(() => {
         // Cancelled cleanly
@@ -198,73 +225,62 @@ export const Tool04CoordinateConverter: React.FC = () => {
   const errorCount = converted.length - validItems.length;
   const activeItem = converted.find((c) => c.row.id === selectedId) || converted[0];
 
-  const handleImport = async (e: React.ChangeEvent<HTMLInputElement>) => {
-    const file = e.target.files?.[0];
-    e.target.value = '';
-    if (!file) return;
-    const signal = startOperation({
-      title: `Tool 04 — Importing Coordinates (${file.name})`,
-      stage: 'Reading Workbook File',
-      cancellable: true,
-    });
-    try {
-      const wb = await ExcelImportService.parse(file, {
-        signal,
-        onProgress: (pct, detail, metrics) => {
-          updateOperation({
-            pct: Math.round(pct * 0.7),
-            stage: metrics?.stage || detail,
-            processedRecords: metrics?.processed ?? 0,
-            totalRecords: metrics?.total ?? 0,
-          });
-        },
-      });
-      const sh = wb.sheets[wb.sheetNames[0]];
-      const pCol = guessColumn(sh.headers, [/point|id|name/i]);
-      const c1 =
-        mode === 'UTM_TO_GEO'
-          ? guessColumn(sh.headers, [/easting|^x$|^e$/i])
-          : guessColumn(sh.headers, [/lat/i]);
-      const c2 =
-        mode === 'UTM_TO_GEO'
-          ? guessColumn(sh.headers, [/northing|^y$|^n$/i])
-          : guessColumn(sh.headers, [/lon|lng/i]);
-
-      const stamp = Date.now();
-      const loaded = await processInChunks(
-        sh.rows,
-        {
-          chunkSize: 3000,
-          stageLabel: 'Preparing Coordinate Queue',
-          signal,
-          onProgress: (pct, _msg, metrics) => {
-            updateOperation({
-              pct: 70 + Math.round(pct * 0.3),
-              stage: metrics?.stage || 'Preparing Coordinate Queue',
-              processedRecords: metrics?.processed ?? sh.rows.length,
-              totalRecords: metrics?.total ?? sh.rows.length,
-            });
-          },
-        },
-        (r, i): ConvInputRow => ({
-          id: `imp-${stamp}-${i}`,
-          pointId: String(r[pCol] ?? `P${String(i + 1).padStart(3, '0')}`),
-          v1: String(r[c1] ?? ''),
-          v2: String(r[c2] ?? ''),
-        })
-      );
-      setRows(loaded);
-      setSelectedId(loaded[0]?.id ?? null);
-      notify('success', 'Batch Imported', `Loaded ${loaded.length.toLocaleString()} coordinates from "${file.name}".`);
-    } catch (err) {
-      if (err instanceof DOMException && err.name === 'AbortError') {
-        notify('warning', 'Import Cancelled', `Cancelled coordinate import from "${file.name}".`);
-      } else {
-        notify('error', 'Import Failed', err instanceof Error ? err.message : 'Unable to parse file.');
-      }
-    } finally {
-      finishOperation();
+  const handleLoadFromSheet = () => {
+    const { points } = SurveySheetBridge.extractCoordinatePoints();
+    if (points.length === 0) {
+      notify('warning', 'Data Sheet Empty', 'Enter or paste coordinates in the Excel Data Sheet first.');
+      return;
     }
+    const stamp = Date.now();
+    const loaded: ConvInputRow[] = points.map((p, i) => ({
+      id: `ss-cc-${stamp}-${i}`,
+      pointId: p.pointId || `P${String(i + 1).padStart(3, '0')}`,
+      v1: mode === 'UTM_TO_GEO' ? p.easting : p.latitude || p.easting,
+      v2: mode === 'UTM_TO_GEO' ? p.northing : p.longitude || p.northing,
+    }));
+    setRows(loaded);
+    setSelectedId(loaded[0]?.id ?? null);
+    notify('success', 'Loaded from Data Sheet', `Loaded ${loaded.length.toLocaleString()} coordinate rows directly from the active spreadsheet.`);
+  };
+
+  const handlePasteMatrix = (matrix: string[][], hadHeaders: boolean) => {
+    const headers = hadHeaders ? matrix[0] : [];
+    const dataRows = hadHeaders ? matrix.slice(1) : matrix;
+    if (dataRows.length === 0) {
+      notify('error', 'No Rows Found', 'Clipboard contained headers only.');
+      return;
+    }
+    const findHdr = (re: RegExp, fallback: number) => {
+      const idx = headers.findIndex((h) => re.test(h));
+      return idx >= 0 ? idx : fallback;
+    };
+    const colLen = dataRows[0]?.length ?? 0;
+    const pCol = hadHeaders ? findHdr(/point|id|name/i, 0) : colLen >= 3 ? 0 : -1;
+    const c1 = hadHeaders
+      ? mode === 'UTM_TO_GEO'
+        ? findHdr(/easting|^x$|^e$/i, 1)
+        : findHdr(/lat/i, 1)
+      : colLen >= 3
+      ? 1
+      : 0;
+    const c2 = hadHeaders
+      ? mode === 'UTM_TO_GEO'
+        ? findHdr(/northing|^y$|^n$/i, 2)
+        : findHdr(/lon|lng/i, 2)
+      : colLen >= 3
+      ? 2
+      : 1;
+
+    const stamp = Date.now();
+    const loaded: ConvInputRow[] = dataRows.map((r, i) => ({
+      id: `pst-cc-${stamp}-${i}`,
+      pointId: pCol >= 0 ? String(r[pCol] ?? `P${String(i + 1).padStart(3, '0')}`).trim() : `P${String(i + 1).padStart(3, '0')}`,
+      v1: String(r[c1] ?? '').trim(),
+      v2: String(r[c2] ?? '').trim(),
+    }));
+    setRows(loaded);
+    setSelectedId(loaded[0]?.id ?? null);
+    notify('success', 'Coordinates Pasted', `Loaded ${loaded.length.toLocaleString()} coordinate rows from clipboard.`);
   };
 
   const buildExportTable = () => {
@@ -305,13 +321,21 @@ export const Tool04CoordinateConverter: React.FC = () => {
     return { headers, dataRows };
   };
 
-  const handleExport = (fmt: 'xlsx' | 'csv') => {
+  const handleExport = (fmt: 'xlsx' | 'csv' | 'pdf') => {
     const { headers, dataRows } = buildExportTable();
     const fname = mode === 'UTM_TO_GEO' ? 'UTM_to_WGS84_LatLon' : 'WGS84_LatLon_to_UTM';
     if (fmt === 'xlsx') {
       ExcelExportService.exportWorkbook(`${fname}.xlsx`, [{ name: 'Converted_Coordinates', headers, rows: dataRows }]);
-    } else {
+    } else if (fmt === 'csv') {
       CSVExportService.exportCsv(`${fname}.csv`, headers, dataRows);
+    } else {
+      exportTableToPdf({
+        fileName: `${fname}.pdf`,
+        title: `Coordinate Conversion Report (${mode === 'UTM_TO_GEO' ? 'UTM -> WGS84' : 'WGS84 -> UTM'})`,
+        subtitle: `Zone ${zone}${hemisphere} | Valid: ${validItems.length} | Errors: ${errorCount}`,
+        headers,
+        rows: dataRows,
+      });
     }
     AutodeskIntegrationManager.coordinates.logTransformation('Tool 04', crsInspection, validItems.length);
     addReport({
@@ -360,18 +384,7 @@ export const Tool04CoordinateConverter: React.FC = () => {
         onApplyProjectContext={(proj) => {
           setZone(proj.utmZone);
           setHemisphere(proj.hemisphere);
-          notify('info', 'Project CRS Synced', `Applied UTM Zone ${proj.utmZone}${proj.hemisphere} from project ${proj.projectId}.`);
-        }}
-        onLoadValidatedData={(ds) => {
-          setRows(
-            ds.validRecords.map((r, i) => ({
-              id: `vc-${i}`,
-              pointId: r.current.pointId || `PT-${i + 1}`,
-              v1: r.parsedEasting !== null ? r.parsedEasting.toFixed(3) : r.current.easting,
-              v2: r.parsedNorthing !== null ? r.parsedNorthing.toFixed(3) : r.current.northing,
-            }))
-          );
-          notify('success', 'Loaded Validated Coordinates', `Loaded ${ds.validRecords.length} clean records from Tool 13.`);
+          notify('info', 'Project CRS Synced', `Applied UTM Zone ${proj.utmZone}${proj.hemisphere} from "${proj.projectName}".`);
         }}
       />
 
@@ -380,8 +393,8 @@ export const Tool04CoordinateConverter: React.FC = () => {
           {/* LEFT COLUMN: CRS & Conversion Settings */}
           <div className="xl:col-span-3 flex flex-col gap-2.5">
             <div className="ess-panel">
-              <div className="ess-panel-header px-3 py-1.5 text-xs font-bold">1. Conversion Type</div>
-              <div className="p-3 space-y-2 text-xs">
+              <div className="ess-panel-header px-3 py-1.5 text-xs font-bold">1. Coordinate System &amp; Conversion</div>
+              <div className="p-3 space-y-2.5 text-xs">
                 <select
                   value={mode}
                   onChange={(e) => handleSwitchMode(e.target.value as 'UTM_TO_GEO' | 'GEO_TO_UTM')}
@@ -390,15 +403,7 @@ export const Tool04CoordinateConverter: React.FC = () => {
                   <option value="UTM_TO_GEO">UTM → Latitude / Longitude</option>
                   <option value="GEO_TO_UTM">Latitude / Longitude → UTM</option>
                 </select>
-                <div className="p-2 rounded bg-blue-50 border border-blue-200 text-[11px] text-blue-950">
-                  <strong>Datum:</strong> WGS84 (EPSG:4326 / UTM). Local datums are never silently assumed.
-                </div>
-              </div>
-            </div>
 
-            <div className="ess-panel">
-              <div className="ess-panel-header px-3 py-1.5 text-xs font-bold">2. UTM & CRS Settings</div>
-              <div className="p-3 space-y-2 text-xs">
                 <div className="grid grid-cols-2 gap-2">
                   <div>
                     <label className="block text-[11px] font-semibold text-slate-700 mb-0.5">UTM Zone (1–60)</label>
@@ -429,25 +434,10 @@ export const Tool04CoordinateConverter: React.FC = () => {
                   </div>
                 </div>
 
-                {mode === 'GEO_TO_UTM' && (
-                  <label className="flex items-center gap-1.5 cursor-pointer">
-                    <input
-                      type="checkbox"
-                      checked={autoZoneFromLon}
-                      onChange={(e) => setAutoZoneFromLon(e.target.checked)}
-                    />
-                    <span>Auto-detect UTM Zone from Longitude</span>
-                  </label>
-                )}
-
-                <div>
-                  <label className="block text-[11px] font-semibold text-slate-700 mb-0.5">Ellipsoid / Datum</label>
-                  <input type="text" readOnly value="WGS 84 (GRS80 / EPSG:4326)" className="ess-input w-full bg-slate-50 text-xs font-mono" />
-                </div>
-
-                <div className="p-2 rounded bg-sky-50 border border-sky-200 text-[10px] space-y-1">
-                  <div className="font-bold text-blue-900">Central CRS Check ({autodeskStatus.coordinateSystem.code}):</div>
-                  <div className="font-mono text-slate-700">{crsInspection.summaryText}</div>
+                <div className="flex items-center justify-between gap-2 pt-1 text-[11px] text-slate-700">
+                  <span>
+                    <strong>Datum:</strong> WGS84 (EPSG:4326)
+                  </span>
                   {autodeskStatus.coordinateSystem.utmZone && (
                     <button
                       type="button"
@@ -456,9 +446,9 @@ export const Tool04CoordinateConverter: React.FC = () => {
                         setHemisphere(autodeskStatus.coordinateSystem.hemisphere || 'N');
                         notify('info', 'Synced Drawing CRS', `Matched UTM Zone ${autodeskStatus.coordinateSystem.utmZone}${autodeskStatus.coordinateSystem.hemisphere || 'N'}.`);
                       }}
-                      className="ess-btn-white px-2 py-0.5 rounded text-[10px] font-bold"
+                      className="text-blue-700 font-semibold hover:underline"
                     >
-                      Sync Zone from Active CAD Drawing
+                      Sync Drawing CRS
                     </button>
                   )}
                 </div>
@@ -466,88 +456,111 @@ export const Tool04CoordinateConverter: React.FC = () => {
             </div>
 
             <div className="ess-panel">
-              <div className="ess-panel-header px-3 py-1.5 text-xs font-bold">3. Output Format & Options</div>
-              <div className="p-3 space-y-2 text-xs">
-                {mode === 'UTM_TO_GEO' && (
-                  <div className="space-y-1">
-                    <label className="flex items-center gap-1.5 cursor-pointer">
-                      <input type="radio" checked={geoFormat === 'DD'} onChange={() => setGeoFormat('DD')} />
-                      Decimal Degrees (DD)
-                    </label>
-                    <label className="flex items-center gap-1.5 cursor-pointer">
-                      <input type="radio" checked={geoFormat === 'DMS'} onChange={() => setGeoFormat('DMS')} />
-                      Degrees Minutes Seconds (DMS)
-                    </label>
-                  </div>
-                )}
+              <button
+                type="button"
+                onClick={() => setShowAdvanced((v) => !v)}
+                className="ess-panel-header w-full px-3 py-1.5 text-xs font-bold flex items-center justify-between"
+              >
+                <span>Advanced Settings &amp; Calculation Details</span>
+                {showAdvanced ? <ChevronDown className="w-3.5 h-3.5" /> : <ChevronRight className="w-3.5 h-3.5" />}
+              </button>
 
-                <div className="flex items-center justify-between pt-1">
-                  <label className="font-semibold text-slate-700">Decimal Places :</label>
-                  <input
-                    type="number"
-                    min={1}
-                    max={8}
-                    value={decimals}
-                    onChange={(e) => setDecimals(Math.min(8, Math.max(1, parseInt(e.target.value, 10) || 6)))}
-                    className="ess-input w-16 text-center font-mono text-xs"
-                  />
+              {showAdvanced && (
+                <div className="p-3 space-y-2 text-xs text-slate-800">
+                  {mode === 'GEO_TO_UTM' && (
+                    <label className="flex items-center gap-1.5 cursor-pointer">
+                      <input
+                        type="checkbox"
+                        checked={autoZoneFromLon}
+                        onChange={(e) => setAutoZoneFromLon(e.target.checked)}
+                      />
+                      <span>Auto-detect UTM Zone from Longitude</span>
+                    </label>
+                  )}
+
+                  {mode === 'UTM_TO_GEO' && (
+                    <div className="space-y-1">
+                      <label className="flex items-center gap-1.5 cursor-pointer">
+                        <input type="radio" checked={geoFormat === 'DD'} onChange={() => setGeoFormat('DD')} />
+                        Decimal Degrees (DD)
+                      </label>
+                      <label className="flex items-center gap-1.5 cursor-pointer">
+                        <input type="radio" checked={geoFormat === 'DMS'} onChange={() => setGeoFormat('DMS')} />
+                        Degrees Minutes Seconds (DMS)
+                      </label>
+                    </div>
+                  )}
+
+                  <div className="flex items-center justify-between pt-1">
+                    <label className="font-semibold text-slate-700">Decimal Places :</label>
+                    <input
+                      type="number"
+                      min={1}
+                      max={8}
+                      value={decimals}
+                      onChange={(e) => setDecimals(Math.min(8, Math.max(1, parseInt(e.target.value, 10) || 6)))}
+                      className="ess-input w-16 text-center font-mono text-xs"
+                    />
+                  </div>
+                  <label className="flex items-center gap-1.5 cursor-pointer">
+                    <input type="checkbox" checked={includePointId} onChange={(e) => setIncludePointId(e.target.checked)} />
+                    Include Point ID
+                  </label>
+                  <label className="flex items-center gap-1.5 cursor-pointer">
+                    <input type="checkbox" checked={includeZone} onChange={(e) => setIncludeZone(e.target.checked)} />
+                    Include UTM Zone
+                  </label>
+                  <div className="pt-2 border-t border-slate-200 text-[11px] font-mono text-slate-600">
+                    {crsInspection.summaryText}
+                  </div>
                 </div>
-                <label className="flex items-center gap-1.5 cursor-pointer">
-                  <input type="checkbox" checked={includePointId} onChange={(e) => setIncludePointId(e.target.checked)} />
-                  Include Point ID
-                </label>
-                <label className="flex items-center gap-1.5 cursor-pointer">
-                  <input type="checkbox" checked={includeZone} onChange={(e) => setIncludeZone(e.target.checked)} />
-                  Include UTM Zone
-                </label>
-              </div>
+              )}
             </div>
           </div>
 
           {/* RIGHT 9 COLS: Batch Conversion Grid + Plot Preview + Selected Details */}
           <div className="xl:col-span-9 flex flex-col gap-2.5">
             <div className="ess-panel flex flex-col overflow-hidden">
-              <div className="px-3 py-2 bg-[#dfecfa] border-b border-blue-200 flex flex-wrap items-center justify-between gap-2">
-                <div className="flex flex-wrap items-center gap-2">
-                  <input ref={fileInputRef} type="file" accept=".xlsx,.xls,.csv,.txt" onChange={handleImport} className="hidden" />
-                  <button type="button" onClick={handleAddRow} className="ess-btn-green px-2.5 py-1 rounded text-xs font-semibold flex items-center gap-1">
-                    <Plus className="w-3.5 h-3.5" /> Add Row
-                  </button>
-                  <button
-                    type="button"
-                    onClick={() => fileInputRef.current?.click()}
-                    className="ess-btn-purple px-2.5 py-1 rounded text-xs font-semibold flex items-center gap-1"
-                  >
-                    <FolderOpen className="w-3.5 h-3.5" /> Import Excel/CSV
-                  </button>
-                  <button
-                    type="button"
-                    onClick={() => selectedId && setRows((prev) => prev.filter((r) => r.id !== selectedId))}
-                    disabled={!selectedId}
-                    className="ess-btn-red px-2.5 py-1 rounded text-xs font-semibold flex items-center gap-1 disabled:opacity-45"
-                  >
-                    <Trash2 className="w-3.5 h-3.5" /> Delete Row
-                  </button>
-                  <button
-                    type="button"
-                    onClick={() =>
-                      requestConfirm({
-                        title: 'Clear All Coordinates?',
-                        message: 'Remove all rows from the coordinate converter table?',
-                        confirmLabel: 'Clear All',
-                        variant: 'danger',
-                        onConfirm: () => setRows([]),
-                      })
-                    }
-                    className="ess-btn-red px-2.5 py-1 rounded text-xs font-semibold"
-                  >
-                    Clear All
-                  </button>
-                </div>
+              <div className="px-3 py-2 bg-[#dfecfa] border-b border-blue-200 space-y-2">
+                <div className="flex flex-wrap items-center justify-between gap-2">
+                  <div className="flex flex-wrap items-center gap-2">
+                    <button type="button" onClick={handleAddRow} className="ess-btn-green px-2.5 py-1 rounded text-xs font-semibold flex items-center gap-1">
+                      <Plus className="w-3.5 h-3.5" /> Add Row
+                    </button>
+                    <button
+                      type="button"
+                      onClick={() => selectedId && setRows((prev) => prev.filter((r) => r.id !== selectedId))}
+                      disabled={!selectedId}
+                      className="ess-btn-red px-2.5 py-1 rounded text-xs font-semibold flex items-center gap-1 disabled:opacity-45"
+                    >
+                      <Trash2 className="w-3.5 h-3.5" /> Delete Row
+                    </button>
+                    <button
+                      type="button"
+                      onClick={() =>
+                        requestConfirm({
+                          title: 'Clear All Coordinates?',
+                          message: 'Remove all rows from the coordinate converter table?',
+                          confirmLabel: 'Clear All',
+                          variant: 'danger',
+                          onConfirm: () => setRows([]),
+                        })
+                      }
+                      className="ess-btn-red px-2.5 py-1 rounded text-xs font-semibold"
+                    >
+                      Clear All
+                    </button>
+                  </div>
 
-                <div className="text-xs font-bold text-blue-950 font-mono">
-                  Total Points: {rows.length} {errorCount > 0 && <span className="text-red-600">({errorCount} invalid)</span>}
+                  <div className="text-xs font-bold text-blue-950 font-mono">
+                    Total Points: {rows.length} {errorCount > 0 && <span className="text-red-600">({errorCount} invalid)</span>}
+                  </div>
                 </div>
+                <SpreadsheetDataConnector
+                  compact
+                  onLoadFromSheet={handleLoadFromSheet}
+                  onPasteMatrix={handlePasteMatrix}
+                />
               </div>
 
               <div className="overflow-auto h-[235px]">
@@ -738,6 +751,14 @@ export const Tool04CoordinateConverter: React.FC = () => {
             className="ess-btn-blue px-3 py-2 rounded-md text-xs font-semibold"
           >
             Export to CSV
+          </button>
+          <button
+            type="button"
+            onClick={() => handleExport('pdf')}
+            className="ess-btn-blue px-3 py-2 rounded-md text-xs font-semibold flex items-center gap-1.5"
+          >
+            <FileDown className="w-3.5 h-3.5" />
+            Export PDF
           </button>
           <button
             type="button"

@@ -1,27 +1,18 @@
 import React, { useEffect, useState } from 'react';
 import {
   Activity,
-  CheckCircle2,
   Cpu,
-  Database,
-  FileCode2,
   FolderOpen,
   Layers,
   Lock,
-  Play,
   Plug,
   PowerOff,
   RefreshCw,
-  ShieldCheck,
   Terminal,
   Unlock,
-  XCircle,
 } from 'lucide-react';
 import { useSuite } from '../../context/SuiteContext';
-import {
-  AutodeskIntegrationManager,
-  IntegrationTestResult,
-} from '../../services/autodesk/AutodeskIntegrationManager';
+import { AutodeskIntegrationManager } from '../../services/autodesk/AutodeskIntegrationManager';
 import { AutodeskApiAdapter } from '../../services/autodesk/AutoCADServices';
 import { AutodeskLogEntry } from '../../services/autodesk/AutodeskLoggingService';
 import { TransactionRecord } from '../../services/autodesk/AutodeskTransactionService';
@@ -40,8 +31,7 @@ export const AutodeskIntegrationStatusView: React.FC = () => {
 
   const [logs, setLogs] = useState<AutodeskLogEntry[]>(() => AutodeskIntegrationManager.logging.getLogs());
   const [txHistory, setTxHistory] = useState<TransactionRecord[]>(() => AutodeskIntegrationManager.transactions.getHistory());
-  const [diagResults, setDiagResults] = useState<IntegrationTestResult[] | null>(null);
-  const [activeSubTab, setActiveSubTab] = useState<'overview' | 'civil3d' | 'api' | 'tests' | 'logs'>('overview');
+  const [activeSubTab, setActiveSubTab] = useState<'overview' | 'civil3d' | 'api' | 'logs'>('overview');
 
   // Interactive Civil 3D Surface Elevation Query
   const [queryX, setQueryX] = useState('625525.000');
@@ -92,18 +82,6 @@ export const AutodeskIntegrationStatusView: React.FC = () => {
     notify('info', 'Connection Refreshed', 'Re-scanned AutoCAD & Civil 3D adapters, active drawing, units, and CRS.');
   };
 
-  const handleRunTests = () => {
-    const res = AutodeskIntegrationManager.runIntegrationDiagnostics(drawing, civil3dDoc);
-    setDiagResults(res);
-    setActiveSubTab('tests');
-    const passed = res.filter((r) => r.passed).length;
-    notify(
-      passed === res.length ? 'success' : 'warning',
-      'Integration Diagnostics Complete',
-      `${passed} / ${res.length} tests passed across Unit, Mocked Adapter, and Workspace Integration suites.`
-    );
-  };
-
   const handleQuerySurface = () => {
     const surf = civil3dDoc.surfaces[0];
     if (!surf) return;
@@ -128,10 +106,10 @@ export const AutodeskIntegrationStatusView: React.FC = () => {
         <div>
           <h1 className="text-lg font-extrabold text-white flex items-center gap-2">
             <Plug className="w-5 h-5 text-sky-300" />
-            Autodesk Integration Status — Central AutoCAD &amp; Civil 3D Architecture
+            Autodesk Integration (AutoCAD &amp; Civil 3D)
           </h1>
           <p className="text-xs text-sky-200">
-            Shared application-level CAD, Civil 3D, CRS/Units, Safe Transaction &amp; Diagnostics Engine consumed by all 13 tools (01–13)
+            Connection status, active drawing settings, Civil 3D objects, and activity logs.
           </p>
         </div>
 
@@ -175,7 +153,6 @@ export const AutodeskIntegrationStatusView: React.FC = () => {
               ['overview', 'Connection & Active Drawing', Activity],
               ['civil3d', `Civil 3D Objects (${civil3dDoc.cogoPoints.length} Pts / ${civil3dDoc.alignments.length} Aln)`, Layers],
               ['api', 'API Compatibility & Host Plug-in', Cpu],
-              ['tests', 'Verification Test Suite', ShieldCheck],
               ['logs', `Integration Logs (${logs.length})`, Terminal],
             ] as const
           ).map(([id, label, Icon]) => (
@@ -198,24 +175,10 @@ export const AutodeskIntegrationStatusView: React.FC = () => {
         <div className="flex items-center gap-2">
           <button
             type="button"
-            onClick={() => navigate('autolisp-manager')}
-            className="ess-btn-white px-3 py-1.5 rounded text-xs font-bold flex items-center gap-1.5 text-blue-950"
-          >
-            <FileCode2 className="w-3.5 h-3.5 text-blue-700" /> AutoLISP Engine
-          </button>
-          <button
-            type="button"
             onClick={() => setActiveModal('open-dxf')}
             className="ess-btn-blue px-3 py-1.5 rounded text-xs font-bold flex items-center gap-1.5"
           >
             <FolderOpen className="w-3.5 h-3.5 text-amber-300" /> Open Active Drawing (DXF)
-          </button>
-          <button
-            type="button"
-            onClick={handleRunTests}
-            className="ess-btn-green px-3 py-1.5 rounded text-xs font-bold flex items-center gap-1.5"
-          >
-            <Play className="w-3.5 h-3.5" /> Run Verification Tests
           </button>
         </div>
       </div>
@@ -239,7 +202,7 @@ export const AutodeskIntegrationStatusView: React.FC = () => {
                 </div>
                 <div className="font-extrabold text-blue-950 text-sm truncate">{autodeskStatus.autocadVersion}</div>
                 <div className="text-[11px] text-slate-500">
-                  Adapter: {AutodeskIntegrationManager.getAdapterLabel(autodeskStatus.selectedAdapter)}
+                  Mode: {AutodeskIntegrationManager.getAdapterLabel(autodeskStatus.selectedAdapter)}
                 </div>
               </div>
 
@@ -298,11 +261,11 @@ export const AutodeskIntegrationStatusView: React.FC = () => {
             <div className="grid grid-cols-1 lg:grid-cols-2 gap-3 text-xs">
               <div className="ess-panel overflow-hidden">
                 <div className="ess-panel-header px-3 py-2 font-bold">
-                  1. Adapter Selection &amp; Environment Transparency
+                  1. Connection Mode &amp; Detection
                 </div>
                 <div className="p-3 bg-white space-y-2.5">
                   <div>
-                    <label className="block font-bold text-slate-700 mb-1">Active Autodesk Execution Adapter</label>
+                    <label className="block font-bold text-slate-700 mb-1">Active Connection Mode</label>
                     <select
                       value={autodeskStatus.selectedAdapter}
                       onChange={(e) => {
@@ -327,7 +290,7 @@ export const AutodeskIntegrationStatusView: React.FC = () => {
 
               <div className="ess-panel overflow-hidden">
                 <div className="ess-panel-header px-3 py-2 font-bold">
-                  2. Central Drawing Units &amp; Coordinate System (Shared Across Tools 01–11)
+                  2. Drawing Units &amp; Coordinate System
                 </div>
                 <div className="p-3 bg-white grid grid-cols-2 gap-2.5">
                   <div>
@@ -429,18 +392,18 @@ export const AutodeskIntegrationStatusView: React.FC = () => {
 
               <div className="ess-panel overflow-hidden">
                 <div className="ess-panel-header px-3 py-2 font-bold">
-                  Transaction Safety Audit ({txHistory.length} Recorded Transactions)
+                  Drawing Update History ({txHistory.length})
                 </div>
                 <div className="bg-white max-h-56 overflow-y-auto p-2.5 space-y-1.5">
                   {txHistory.length === 0 ? (
                     <div className="text-slate-500 text-center py-6">
-                      No drawing modification transactions committed yet in this session.
+                      No drawing updates recorded yet in this session.
                     </div>
                   ) : (
                     txHistory.map((tx) => (
                       <div key={tx.transactionId} className="p-2 rounded border border-slate-200 bg-slate-50 text-[11px]">
                         <div className="flex items-center justify-between font-bold text-blue-950">
-                          <span>{tx.transactionId} — {tx.operationName}</span>
+                          <span>{tx.operationName}</span>
                           <span className={tx.status === 'Committed' ? 'text-emerald-700' : 'text-amber-700'}>
                             {tx.status}
                           </span>
@@ -461,9 +424,9 @@ export const AutodeskIntegrationStatusView: React.FC = () => {
               {/* COGO Points */}
               <div className="ess-panel overflow-hidden">
                 <div className="ess-panel-header px-3 py-2 font-bold flex items-center justify-between">
-                  <span>Civil3DPointService — COGO Points ({civil3dDoc.cogoPoints.length})</span>
-                  <button type="button" onClick={() => navigate('tool-11')} className="text-[11px] underline text-sky-200">
-                    Exchange with Tool 11 →
+                  <span>COGO Points ({civil3dDoc.cogoPoints.length})</span>
+                  <button type="button" onClick={() => navigate('tool-01')} className="text-[11px] underline text-sky-200">
+                    Plot in Tool 01 →
                   </button>
                 </div>
                 <div className="bg-white max-h-60 overflow-y-auto">
@@ -534,7 +497,7 @@ export const AutodeskIntegrationStatusView: React.FC = () => {
             {/* Interactive Surface Elevation Query */}
             <div className="ess-panel overflow-hidden">
               <div className="ess-panel-header px-3 py-2 font-bold">
-                Civil3DSurfaceService — Live TIN Surface Elevation Query
+                TIN Surface Elevation Query
               </div>
               <div className="p-3 bg-white flex flex-wrap items-end gap-3">
                 <div>
@@ -567,11 +530,11 @@ export const AutodeskIntegrationStatusView: React.FC = () => {
         {activeSubTab === 'api' && (
           <div className="ess-panel overflow-hidden text-xs">
             <div className="ess-panel-header px-4 py-2 font-bold">
-              Autodesk API Compatibility Matrix (COM vs AutoCAD .NET vs Civil 3D Managed .NET Host Plug-in)
+              Autodesk API Compatibility
             </div>
             <div className="p-3 bg-white space-y-3">
               <div className="p-3 rounded-lg bg-amber-50 border border-amber-300 text-amber-950 text-[11px] space-y-1">
-                <div className="font-extrabold">Architectural Rule (Section 8):</div>
+                <div className="font-extrabold">Compatibility Note:</div>
                 <p>
                   AutoCAD COM automation provides basic document/entity dispatch on Windows but does <strong>not</strong> expose full Civil 3D object models. Full Civil 3D COGO Point, Alignment, TIN Surface, Profile, and Corridor APIs require executing inside an Autodesk-hosted Managed .NET plug-in compiled against matching version assemblies (never loading incompatible versions in one process).
                 </p>
@@ -614,66 +577,10 @@ export const AutodeskIntegrationStatusView: React.FC = () => {
           </div>
         )}
 
-        {activeSubTab === 'tests' && (
-          <div className="ess-panel overflow-hidden text-xs">
-            <div className="ess-panel-header px-4 py-2 font-bold flex items-center justify-between">
-              <span>Section 10 — Integration &amp; Service Verification Test Suite</span>
-              <button type="button" onClick={handleRunTests} className="ess-btn-green px-3 py-1 rounded text-[11px] font-bold">
-                Run All Tests
-              </button>
-            </div>
-            <div className="p-3 bg-white">
-              {!diagResults ? (
-                <div className="text-center py-8 space-y-2">
-                  <Database className="w-8 h-8 text-blue-600 mx-auto" />
-                  <p className="text-slate-600 font-semibold">
-                    Click &ldquo;Run All Tests&rdquo; to execute separated Unit, Mocked Adapter, and Workspace Integration checks across coordinate math, transaction locks, CAD extraction, Civil 3D objects, and DXF serialization.
-                  </p>
-                </div>
-              ) : (
-                <table className="w-full text-[11px] border-collapse">
-                  <thead className="bg-[#dceaf9] text-blue-950 font-bold">
-                    <tr>
-                      <th className="px-2.5 py-2 text-left">ID</th>
-                      <th className="px-2.5 py-2 text-left">Category</th>
-                      <th className="px-2.5 py-2 text-left">Test Case</th>
-                      <th className="px-2.5 py-2 text-center">Status</th>
-                      <th className="px-2.5 py-2 text-right">Time</th>
-                      <th className="px-2.5 py-2 text-left">Verification Result</th>
-                    </tr>
-                  </thead>
-                  <tbody className="divide-y divide-slate-200">
-                    {diagResults.map((r) => (
-                      <tr key={r.id}>
-                        <td className="px-2.5 py-2 font-mono font-bold">{r.id}</td>
-                        <td className="px-2.5 py-2 font-semibold text-blue-900">{r.category}</td>
-                        <td className="px-2.5 py-2 font-bold text-slate-800">{r.name}</td>
-                        <td className="px-2.5 py-2 text-center">
-                          {r.passed ? (
-                            <span className="inline-flex items-center gap-1 text-emerald-700 font-bold">
-                              <CheckCircle2 className="w-3.5 h-3.5" /> PASS
-                            </span>
-                          ) : (
-                            <span className="inline-flex items-center gap-1 text-red-700 font-bold">
-                              <XCircle className="w-3.5 h-3.5" /> FAIL
-                            </span>
-                          )}
-                        </td>
-                        <td className="px-2.5 py-2 text-right font-mono">{r.durationMs} ms</td>
-                        <td className="px-2.5 py-2 font-mono text-slate-600">{r.details}</td>
-                      </tr>
-                    ))}
-                  </tbody>
-                </table>
-              )}
-            </div>
-          </div>
-        )}
-
         {activeSubTab === 'logs' && (
           <div className="ess-panel overflow-hidden text-xs">
             <div className="ess-panel-header px-4 py-2 font-bold flex items-center justify-between">
-              <span>AutodeskIntegrationManager &amp; Service Logs</span>
+              <span>Connection &amp; Activity Logs</span>
               <button
                 type="button"
                 onClick={() => AutodeskIntegrationManager.logging.clearLogs()}

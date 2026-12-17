@@ -2,11 +2,11 @@
 
 **Tagline:** `AutoCAD | Survey | GIS | Road | Excel Tools`
 
-Engineering Survey Suite is an integrated engineering application providing **13 specialized survey, CAD, GIS, levelling, project management, and QC validation tools**, backed by three central shared engines (**Central Autodesk Integration Manager**, **Central AutoLISP `.LSP` Engine**, and **Central Microsoft Excel `.XLSX` Studio**).
+Engineering Survey Suite is an integrated engineering application providing **10 specialized survey, CAD, GIS, and alignment tools**, backed by two central shared engines (**Central Autodesk Integration Manager** and **Central Microsoft Excel `.XLSX` Studio**).
 
 ---
 
-## Core Modules (Strictly 13 Numbered Tools)
+## Core Modules (Strictly 10 Numbered Tools)
 
 | # | Tool Name | Purpose |
 |---|---|---|
@@ -20,14 +20,10 @@ Engineering Survey Suite is an integrated engineering application providing **13
 | **08** | Selected Polyline Coordinates to Excel | Extract vertices, Z elevations, and segment lengths |
 | **09** | Custom Line Patterns Along Polyline | Zigzag, Circle/Square Markers, `GAS`, `HV`, and perpendicular ticks |
 | **10** | Layer-Wise Coordinate Export to Excel | Group drawing coordinates by AutoCAD layer + Layer Summary |
-| **11** | Auto Level Fly Levelling & Adjustment | Conventional optical levelling (HI & Rise/Fall), 3 arithmetic checks, closure & adjustments |
-| **12** | Project Manager | Engineering project tracking, folder hierarchy (`01_Input`–`05_Backup`), JSON recovery |
-| **13** | Survey Data Validator | Field QC audit (duplicates, missing XY, elevation jumps, CRS warnings, clean handoff) |
 
 ### Central Shared Engines (Non-Numbered)
 - **Central Autodesk Integration Manager:** CAD/DXF workspace, Civil 3D COGO/Alignment/TIN store, LandXML 1.2 exchange, Read-Only transaction lock, and 4-tier test separation.
-- **Central AutoLISP (`.LSP`) Integration Manager:** Reusable common & tool-specific `.LSP` routine generator, balanced-parenthesis validator, trust confirmation guard, and command conflict detector.
-- **Central Microsoft Excel Engine & Studio (`Alt + X`):** Office-independent OOXML `.xlsx` generator/parser, 32+ evaluated formulas + honest `Excel-Deferred` marker, Conditional Formatting, Data Validation, Excel Tables, Charts, Pivot-ready summaries, Named Ranges, Hyperlinks, Print/Page Setup, Sheet/Workbook protection XML, 17 engineering templates, virtualized grid, and 10,000–50,000 row benchmark/auto-split export.
+- **Central Microsoft Excel Engine & Studio (`Alt + X`):** Office-independent OOXML `.xlsx` generator/parser, 32+ evaluated formulas + honest `Excel-Deferred` marker, Conditional Formatting, Data Validation, Excel Tables, Charts, Pivot-ready summaries, Named Ranges, Hyperlinks, Print/Page Setup, Sheet/Workbook protection XML, 11 engineering templates, virtualized grid, and 10,000–50,000 row benchmark/auto-split export.
 
 ---
 
@@ -49,14 +45,14 @@ npm ci
 # 2. Run repository structure & version synchronization check
 npm run verify:repo
 
-# 3. Run Autodesk & AutoLISP compatibility verification
+# 3. Run Autodesk & Civil 3D compatibility verification
 npm run verify:autodesk
 
 # 4. Run TypeScript typecheck & Vite production build
 npm run lint
 npm run build
 
-# 5. Run full automated test suite (Unit + 10K/25K/50K Excel + Mock Autodesk/AutoLISP)
+# 5. Run full automated test suite (Unit + 10K/25K/50K Excel + Mock Autodesk)
 npm test
 
 # 6. Generate real Build Status JSON & package Windows x64 portable ZIP + SHA-256

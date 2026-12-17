@@ -6,7 +6,6 @@ import {
   ExcelSheetSpec,
   exportMultiSheetExcel,
   exportToCsv,
-  parseExcelOrCsvFile,
   triggerFileDownload,
 } from '../excelService';
 import { createKmzBlob, generateKmlXml, KmlFeaturePoint, readKmlOrKmzFile } from '../kmlService';
@@ -15,7 +14,6 @@ import { Civil3DAlignment, Civil3DCogoPoint, Civil3DDocumentModel, Civil3DSurfac
 import { CoordinateSystemSpec, CoordinateTransformationService } from './CoordinateAndUnitServices';
 
 export type ExchangeFormat =
-  | 'DWG'
   | 'DXF'
   | 'XLSX'
   | 'CSV'
@@ -24,9 +22,7 @@ export type ExchangeFormat =
   | 'LandXML'
   | 'KML'
   | 'KMZ'
-  | 'SHP'
-  | 'GeoJSON'
-  | 'GeoPackage';
+  | 'GeoJSON';
 
 export interface CentralExchangeRecord {
   id: string;
@@ -52,17 +48,9 @@ export interface TransferHistoryEntry {
   notes: string;
 }
 
-export const ExcelImportService = {
-  parse: parseExcelOrCsvFile,
-};
-
 export const ExcelExportService = {
   exportWorkbook: exportMultiSheetExcel,
   buildBlob: buildMultiSheetExcelBlob,
-};
-
-export const CSVImportService = {
-  parseCsvOrTxt: parseExcelOrCsvFile,
 };
 
 export const CSVExportService = {
@@ -283,20 +271,6 @@ class CentralImportExportEngineClass {
     fidelityWarning?: string;
   } {
     switch (fmt) {
-      case 'DWG':
-        return {
-          canImportInWeb: false,
-          canExportInWeb: false,
-          fidelityWarning:
-            'Binary .DWG requires the native Windows AutoCAD/Civil 3D Host Plug-in or RealDWG. Use ASCII .DXF or .SCR for browser-side CAD exchange.',
-        };
-      case 'SHP':
-      case 'GeoPackage':
-        return {
-          canImportInWeb: false,
-          canExportInWeb: false,
-          fidelityWarning: `${fmt} binary spatial files require a desktop GDAL/OGR or Civil 3D FDO host bridge. Export to GeoJSON, KML/KMZ, or DXF instead for full client-side compatibility.`,
-        };
       case 'LandXML':
         return {
           canImportInWeb: true,
@@ -519,6 +493,51 @@ class CentralImportExportEngineClass {
         });
       }
     });
+    return out;
+  }
+
+  async parseTxtToRecords(file: File): Promise<CentralExchangeRecord[]> {
+    const text = await file.text();
+    const lines = text
+      .split(/\r?\n/)
+      .map((l) => l.trim())
+      .filter((l) => l && !l.startsWith('#') && !l.startsWith('//'));
+    const out: CentralExchangeRecord[] = [];
+    lines.forEach((line, idx) => {
+      const cols = line.includes('\t')
+        ? line.split('\t').map((c) => c.trim())
+        : line.includes(';')
+        ? line.split(';').map((c) => c.trim())
+        : line.includes(',')
+        ? line.split(',').map((c) => c.trim())
+        : line.split(/\s+/).map((c) => c.trim());
+      if (cols.length < 2) return;
+      const c0 = Number(cols[0]);
+      const c1 = Number(cols[1]);
+      if (idx === 0 && !Number.isFinite(c0) && !Number.isFinite(c1)) {
+        // Header row
+        return;
+      }
+      if (Number.isFinite(c0) && Number.isFinite(c1)) {
+        const z = Number.isFinite(Number(cols[2])) ? Number(cols[2]) : 0;
+        const label = cols[3] || `PT-${out.length + 1}`;
+        out.push({ id: `txt-${idx}`, label, x: c0, y: c1, z, layer: 'TXT_IMPORT', entityType: 'POINT' });
+      } else if (cols.length >= 3 && Number.isFinite(c1) && Number.isFinite(Number(cols[2]))) {
+        const z = Number.isFinite(Number(cols[3])) ? Number(cols[3]) : 0;
+        out.push({
+          id: `txt-${idx}`,
+          label: cols[0] || `PT-${out.length + 1}`,
+          x: c1,
+          y: Number(cols[2]),
+          z,
+          layer: 'TXT_IMPORT',
+          entityType: 'POINT',
+        });
+      }
+    });
+    if (out.length === 0) {
+      throw new Error(`No valid numeric coordinate rows were found in "${file.name}".`);
+    }
     return out;
   }
 

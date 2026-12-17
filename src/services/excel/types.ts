@@ -241,6 +241,15 @@ export interface ExcelWorkbookModel {
   originalPreserveNote?: string;
 }
 
+export interface ExcelProgressMetrics {
+  processed?: number;
+  total?: number;
+  ratePerSec?: number;
+  chunkIndex?: number;
+  chunkCount?: number;
+  stage?: string;
+}
+
 export interface ExcelImportOptions {
   sheetName?: string;
   delimiter: ',' | '\t' | ';' | '|' | ' ';
@@ -250,7 +259,7 @@ export interface ExcelImportOptions {
   detectDuplicates: boolean;
   preservePrecision: boolean;
   maxPreviewRows?: number;
-  onProgress?: (pct: number, message: string) => void;
+  onProgress?: (pct: number, message: string, metrics?: ExcelProgressMetrics) => void;
   abortSignal?: AbortSignal;
 }
 
@@ -274,7 +283,7 @@ export interface ExcelLargeExportOptions {
   fileName: string;
   maxRowsPerSheet: number; // Excel hard cap 1,048,576; configurable lower for responsive batching
   maxSheetsPerWorkbook?: number;
-  onProgress?: (pct: number, message: string) => void;
+  onProgress?: (pct: number, message: string, metrics?: ExcelProgressMetrics) => void;
   abortSignal?: AbortSignal;
 }
 

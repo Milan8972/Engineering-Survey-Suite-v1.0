@@ -478,7 +478,6 @@ internal static class Program
             [".wasm"] = "application/wasm",
             [".txt"] = "text/plain; charset=utf-8",
             [".md"] = "text/markdown; charset=utf-8",
-            [".lsp"] = "text/plain; charset=utf-8",
             [".scr"] = "text/plain; charset=utf-8",
             [".dxf"] = "text/plain; charset=utf-8",
             [".kml"] = "application/vnd.google-earth.kml+xml",

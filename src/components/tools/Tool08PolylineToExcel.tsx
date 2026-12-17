@@ -2,6 +2,8 @@ import React, { useMemo, useState } from 'react';
 import {
   AlertTriangle,
   CheckCircle2,
+  ChevronDown,
+  ChevronRight,
   FileSpreadsheet,
   Trash2,
   X,
@@ -34,6 +36,7 @@ export const Tool08PolylineToExcel: React.FC = () => {
   const [includeMeta, setIncludeMeta] = useState<boolean>(true);
   const [separateSheets, setSeparateSheets] = useState<boolean>(false);
   const [outputFileName, setOutputFileName] = useState<string>('Polyline_Coordinates.xlsx');
+  const [showAdvanced, setShowAdvanced] = useState<boolean>(false);
 
   const selectedPolys = useMemo(
     () => supportedPolylines.filter((p) => selectedIds.includes(p.id)),
@@ -199,7 +202,7 @@ export const Tool08PolylineToExcel: React.FC = () => {
         onOpenInExcel={handleOpenInExcelStudio}
         onApplyProjectContext={(proj) => {
           setPrecision(proj.coordinatePrecision);
-          notify('info', 'Project Precision Applied', `Vertex export precision set to ${proj.coordinatePrecision} decimals from ${proj.projectId}.`);
+          notify('info', 'Project Precision Applied', `Vertex export precision set to ${proj.coordinatePrecision} decimals from "${proj.projectName}".`);
         }}
       />
 
@@ -299,57 +302,70 @@ export const Tool08PolylineToExcel: React.FC = () => {
                   </div>
                 </div>
 
-                <div className="grid grid-cols-2 gap-1.5 pt-1">
-                  <label className="flex items-center gap-1.5 cursor-pointer">
-                    <input type="checkbox" checked={includeElevation} onChange={(e) => setIncludeElevation(e.target.checked)} />
-                    Include Elevation (Z)
-                  </label>
-                  <label className="flex items-center gap-1.5 cursor-pointer">
-                    <input
-                      type="checkbox"
-                      checked={includeSegmentLengths}
-                      onChange={(e) => setIncludeSegmentLengths(e.target.checked)}
-                    />
-                    Include Segment Lengths
-                  </label>
-                  <label className="flex items-center gap-1.5 cursor-pointer">
-                    <input type="checkbox" checked={includeMeta} onChange={(e) => setIncludeMeta(e.target.checked)} />
-                    Layer, Handle & Status
-                  </label>
-                  <label className="flex items-center gap-1.5 cursor-pointer">
-                    <input
-                      type="checkbox"
-                      checked={separateSheets}
-                      onChange={(e) => setSeparateSheets(e.target.checked)}
-                    />
-                    Separate Sheet per Polyline
-                  </label>
+                <div>
+                  <label className="block text-[11px] font-semibold text-slate-700 mb-0.5">Output Excel File</label>
+                  <input
+                    type="text"
+                    value={outputFileName}
+                    onChange={(e) => setOutputFileName(e.target.value)}
+                    className="ess-input w-full font-mono text-xs"
+                  />
                 </div>
 
-                <div className="grid grid-cols-3 gap-2 pt-1">
-                  <div>
-                    <label className="block text-[11px] font-semibold text-slate-700">Precision</label>
-                    <select
-                      value={precision}
-                      onChange={(e) => setPrecision(parseInt(e.target.value, 10))}
-                      className="ess-input w-full font-mono text-xs"
-                    >
-                      {[0, 1, 2, 3, 4, 5, 6].map((d) => (
-                        <option key={d} value={d}>
-                          {d} dec
-                        </option>
-                      ))}
-                    </select>
-                  </div>
-                  <div className="col-span-2">
-                    <label className="block text-[11px] font-semibold text-slate-700">Output Excel File</label>
-                    <input
-                      type="text"
-                      value={outputFileName}
-                      onChange={(e) => setOutputFileName(e.target.value)}
-                      className="ess-input w-full font-mono text-xs"
-                    />
-                  </div>
+                <div className="pt-1 border-t border-slate-200">
+                  <button
+                    type="button"
+                    onClick={() => setShowAdvanced((v) => !v)}
+                    className="flex items-center gap-1 text-[11px] font-semibold text-blue-800 hover:underline"
+                  >
+                    {showAdvanced ? <ChevronDown className="w-3.5 h-3.5" /> : <ChevronRight className="w-3.5 h-3.5" />}
+                    Advanced Export Options
+                  </button>
+
+                  {showAdvanced && (
+                    <div className="mt-2 space-y-2">
+                      <div className="grid grid-cols-2 gap-1.5">
+                        <label className="flex items-center gap-1.5 cursor-pointer">
+                          <input type="checkbox" checked={includeElevation} onChange={(e) => setIncludeElevation(e.target.checked)} />
+                          Include Elevation (Z)
+                        </label>
+                        <label className="flex items-center gap-1.5 cursor-pointer">
+                          <input
+                            type="checkbox"
+                            checked={includeSegmentLengths}
+                            onChange={(e) => setIncludeSegmentLengths(e.target.checked)}
+                          />
+                          Include Segment Lengths
+                        </label>
+                        <label className="flex items-center gap-1.5 cursor-pointer">
+                          <input type="checkbox" checked={includeMeta} onChange={(e) => setIncludeMeta(e.target.checked)} />
+                          Layer, Handle &amp; Status
+                        </label>
+                        <label className="flex items-center gap-1.5 cursor-pointer">
+                          <input
+                            type="checkbox"
+                            checked={separateSheets}
+                            onChange={(e) => setSeparateSheets(e.target.checked)}
+                          />
+                          Separate Sheet per Polyline
+                        </label>
+                      </div>
+                      <div className="flex items-center justify-between">
+                        <label className="text-[11px] font-semibold text-slate-700">Precision</label>
+                        <select
+                          value={precision}
+                          onChange={(e) => setPrecision(parseInt(e.target.value, 10))}
+                          className="ess-input w-24 font-mono text-xs"
+                        >
+                          {[0, 1, 2, 3, 4, 5, 6].map((d) => (
+                            <option key={d} value={d}>
+                              {d} dec
+                            </option>
+                          ))}
+                        </select>
+                      </div>
+                    </div>
+                  )}
                 </div>
               </div>
             </div>

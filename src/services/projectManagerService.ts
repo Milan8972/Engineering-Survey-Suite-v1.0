@@ -233,7 +233,7 @@ export function createInitialProjectsRepository(): EngineeringProject[] {
     endingChainage: '18+450.000',
     projectLengthKm: 18.45,
     projectDescription:
-      'Topographic DGPS & Total Station corridor survey, Auto Level fly levelling benchmark network, Civil 3D alignment & TIN surface modeling, and CAD construction deliverables.',
+      'Topographic DGPS & Total Station corridor survey, benchmark control network, Civil 3D alignment & TIN surface modeling, and CAD construction deliverables.',
     crs: 'WGS84 UTM Zone 45N',
     epsgCode: 'EPSG:32645',
     datum: 'WGS 84',
@@ -415,7 +415,7 @@ export function createInitialProjectsRepository(): EngineeringProject[] {
     startingChainage: '0+000.000',
     endingChainage: '11+200.000',
     projectLengthKm: 11.2,
-    projectDescription: `Archived baseline cross-section and fly levelling survey (archived ${nowIso}).`,
+    projectDescription: `Archived baseline cross-section and corridor control survey (archived ${nowIso}).`,
     crs: 'WGS84 UTM Zone 45N',
     epsgCode: 'EPSG:32645',
     datum: 'WGS 84',

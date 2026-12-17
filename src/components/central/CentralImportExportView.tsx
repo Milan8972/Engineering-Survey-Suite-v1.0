@@ -4,11 +4,12 @@ import {
   ArrowRightLeft,
   CheckCircle2,
   Download,
-  FileSpreadsheet,
+  FileText,
   Filter,
   FolderOpen,
   History,
   ShieldAlert,
+  Table2,
   Trash2,
   Upload,
 } from 'lucide-react';
@@ -18,7 +19,6 @@ import {
   CentralExchangeRecord,
   CentralImportExportEngine,
   Civil3DLandXMLService,
-  ExcelImportService,
   ExchangeFormat,
   TransferHistoryEntry,
 } from '../../services/autodesk/CentralImportExportService';
@@ -28,7 +28,8 @@ import {
   CoordinateTransformationService,
   LinearUnit,
 } from '../../services/autodesk/CoordinateAndUnitServices';
-import { guessColumn } from '../../services/excelService';
+import { SurveySheetBridge } from '../../services/excel';
+import { exportTableToPdf } from '../../services/pdfExportService';
 
 const ALL_FORMATS: ExchangeFormat[] = [
   'DXF',
@@ -40,9 +41,6 @@ const ALL_FORMATS: ExchangeFormat[] = [
   'KML',
   'KMZ',
   'GeoJSON',
-  'DWG',
-  'SHP',
-  'GeoPackage',
 ];
 
 export const CentralImportExportView: React.FC = () => {
@@ -65,16 +63,10 @@ export const CentralImportExportView: React.FC = () => {
   const [dstHemi, setDstHemi] = useState<'N' | 'S'>(autodeskStatus.coordinateSystem.hemisphere || 'N');
   const [dstUnit, setDstUnit] = useState<LinearUnit>(autodeskStatus.drawingUnits);
 
-  // Import Preview & Column Mapping state
+  // Import Preview state
   const [importedRecords, setImportedRecords] = useState<CentralExchangeRecord[] | null>(null);
   const [importedSourceFile, setImportedSourceFile] = useState<string>('');
   const [importedFormat, setImportedFormat] = useState<ExchangeFormat>('XLSX');
-  const [importHeaders, setImportHeaders] = useState<string[]>([]);
-  const [rawImportRows, setRawImportRows] = useState<Record<string, string | number>[]>([]);
-  const [colLabel, setColLabel] = useState('');
-  const [colX, setColX] = useState('');
-  const [colY, setColY] = useState('');
-  const [colZ, setColZ] = useState('');
 
   const [history, setHistory] = useState<TransferHistoryEntry[]>(() => CentralImportExportEngine.getHistory());
 
@@ -150,25 +142,6 @@ export const CentralImportExportView: React.FC = () => {
     [drawing.entities]
   );
 
-  const applyColumnMapping = (
-    rows: Record<string, string | number>[],
-    lC: string,
-    xC: string,
-    yC: string,
-    zC: string
-  ) => {
-    const mapped: CentralExchangeRecord[] = rows.map((r, idx) => ({
-      id: `imp-${idx}`,
-      label: String(r[lC] ?? `PT-${idx + 1}`),
-      x: parseFloat(String(r[xC] ?? '')),
-      y: parseFloat(String(r[yC] ?? '')),
-      z: zC ? parseFloat(String(r[zC] ?? '0')) || 0 : 0,
-      layer: 'IMPORTED_SURVEY',
-      entityType: 'POINT',
-    }));
-    setImportedRecords(mapped);
-  };
-
   const handleImportFile = async (e: React.ChangeEvent<HTMLInputElement>) => {
     const file = e.target.files?.[0];
     e.target.value = '';
@@ -177,34 +150,7 @@ export const CentralImportExportView: React.FC = () => {
     const lower = file.name.toLowerCase();
     try {
       setImportedSourceFile(file.name);
-      if (lower.endsWith('.xlsx') || lower.endsWith('.xls') || lower.endsWith('.csv') || lower.endsWith('.txt')) {
-        const fmt: ExchangeFormat = lower.endsWith('.csv') ? 'CSV' : lower.endsWith('.txt') ? 'TXT' : 'XLSX';
-        setImportedFormat(fmt);
-        const wb = await ExcelImportService.parse(file);
-        const sh = wb.sheets[wb.sheetNames[0]];
-        const lC = guessColumn(sh.headers, [/point|station|name|id|label/i]);
-        const xC = guessColumn(sh.headers, [/easting|lon|^x$|^e$/i]);
-        const yC = guessColumn(sh.headers, [/northing|lat|^y$|^n$/i]);
-        const zC = guessColumn(sh.headers, [/elev|^rl$|^z$/i]);
-        setImportHeaders(sh.headers);
-        setRawImportRows(sh.rows);
-        setColLabel(lC);
-        setColX(xC);
-        setColY(yC);
-        setColZ(zC);
-        applyColumnMapping(sh.rows, lC, xC, yC, zC);
-        CentralImportExportEngine.recordTransfer({
-          direction: 'IMPORT',
-          format: fmt,
-          fileName: file.name,
-          recordCount: sh.rows.length,
-          sourceCrs: sourceCrs.code,
-          destinationCrs: destCrs.code,
-          status: 'Success',
-          notes: `Staged ${sh.rows.length} tabular records for preview & validation.`,
-        });
-        notify('success', 'Import Preview Ready', `Loaded ${sh.rows.length} rows from "${file.name}".`);
-      } else if (lower.endsWith('.xml')) {
+      if (lower.endsWith('.xml') || lower.endsWith('.landxml')) {
         setImportedFormat('LandXML');
         const parsed = await Civil3DLandXMLService.importFile(file);
         const recs: CentralExchangeRecord[] = parsed.cogoPoints.map((p, idx) => ({
@@ -216,8 +162,6 @@ export const CentralImportExportView: React.FC = () => {
           layer: p.pointGroup,
           entityType: 'COGO_POINT',
         }));
-        setImportHeaders([]);
-        setRawImportRows([]);
         setImportedRecords(recs);
         if (parsed.cogoPoints.length > 0) {
           setCivil3dDoc((prev) => ({
@@ -242,7 +186,6 @@ export const CentralImportExportView: React.FC = () => {
       } else if (lower.endsWith('.dxf')) {
         setImportedFormat('DXF');
         const recs = await CentralImportExportEngine.parseDxfToRecords(file);
-        setImportHeaders([]);
         setImportedRecords(recs);
         CentralImportExportEngine.recordTransfer({
           direction: 'IMPORT',
@@ -258,7 +201,6 @@ export const CentralImportExportView: React.FC = () => {
       } else if (lower.endsWith('.geojson') || lower.endsWith('.json')) {
         setImportedFormat('GeoJSON');
         const recs = await CentralImportExportEngine.parseGeoJsonFile(file);
-        setImportHeaders([]);
         setImportedRecords(recs);
         CentralImportExportEngine.recordTransfer({
           direction: 'IMPORT',
@@ -275,7 +217,6 @@ export const CentralImportExportView: React.FC = () => {
         const fmt: ExchangeFormat = lower.endsWith('.kmz') ? 'KMZ' : 'KML';
         setImportedFormat(fmt);
         const recs = await CentralImportExportEngine.parseKmlKmzToRecords(file);
-        setImportHeaders([]);
         setImportedRecords(recs);
         setSrcKind('GEO');
         CentralImportExportEngine.recordTransfer({
@@ -289,8 +230,23 @@ export const CentralImportExportView: React.FC = () => {
           notes: `Parsed ${recs.length} Placemark coordinates (WGS84).`,
         });
         notify('success', `${fmt} Imported`, `Loaded ${recs.length} placemarks.`);
+      } else if (lower.endsWith('.txt')) {
+        setImportedFormat('TXT');
+        const recs = await CentralImportExportEngine.parseTxtToRecords(file);
+        setImportedRecords(recs);
+        CentralImportExportEngine.recordTransfer({
+          direction: 'IMPORT',
+          format: 'TXT',
+          fileName: file.name,
+          recordCount: recs.length,
+          sourceCrs: sourceCrs.code,
+          destinationCrs: destCrs.code,
+          status: 'Success',
+          notes: `Parsed ${recs.length} ASCII TXT coordinate records.`,
+        });
+        notify('success', 'TXT Imported', `Loaded ${recs.length} survey coordinates from "${file.name}".`);
       } else {
-        throw new Error(`File "${file.name}" requires the Windows Desktop Autodesk/GDAL bridge for direct parsing.`);
+        throw new Error(`Unsupported file "${file.name}". Select a .dxf, .xml/.landxml, .kml/.kmz, .geojson, or .txt file.`);
       }
     } catch (err) {
       const msg = err instanceof Error ? err.message : 'Import failed.';
@@ -378,28 +334,54 @@ export const CentralImportExportView: React.FC = () => {
     notify('success', 'Pushed to Active CAD Drawing', `Added ${entities.length} transformed points to "${drawing.fileName}".`);
   };
 
+  const handleLoadFromDataSheet = () => {
+    const recs = SurveySheetBridge.extractExchangeRecords();
+    if (recs.length === 0) {
+      notify('warning', 'Data Sheet Empty', 'Enter or paste rows in the Integrated Survey Data Sheet first.');
+      return;
+    }
+    const summary = SurveySheetBridge.getActiveSummary();
+    setImportedSourceFile(`${summary.workbookFileName} (${summary.sheetName})`);
+    setImportedFormat('XLSX');
+    setImportedRecords(recs);
+    notify('success', 'Loaded from Data Sheet', `Staged ${recs.length} row(s) directly from Spreadsheet Data Sheet.`);
+  };
+
   return (
     <div className="flex flex-col h-full gap-2.5 overflow-hidden">
-      <input ref={fileRef} type="file" onChange={handleImportFile} className="hidden" />
+      <input
+        ref={fileRef}
+        type="file"
+        accept=".dxf,.xml,.landxml,.kml,.kmz,.geojson,.json,.txt"
+        onChange={handleImportFile}
+        className="hidden"
+      />
 
       <div className="ess-tool-header px-4 py-2.5 flex flex-wrap items-center justify-between gap-3 shrink-0">
         <div>
           <h1 className="text-lg font-extrabold text-white flex items-center gap-2">
             <ArrowRightLeft className="w-5 h-5 text-sky-300" />
-            Central Import &amp; Export Engine (Shared Format, CRS &amp; Validation Framework)
+            Import &amp; Export Data
           </h1>
           <p className="text-xs text-sky-200">
-            Supports DXF, XLSX, CSV, TXT, SCR, LandXML 1.2, KML, KMZ, GeoJSON + Host-Bridge Format Matrix (DWG, SHP, GeoPackage)
+            Import CAD/GIS files or spreadsheet data, verify coordinate systems and units, and export.
           </p>
         </div>
 
-        <div className="flex items-center gap-2">
+        <div className="flex flex-wrap items-center gap-2">
+          <button
+            type="button"
+            onClick={handleLoadFromDataSheet}
+            className="ess-btn-green px-3 py-1.5 rounded text-xs font-bold flex items-center gap-1.5"
+          >
+            <Table2 className="w-3.5 h-3.5" /> Load from Data Sheet
+          </button>
           <button
             type="button"
             onClick={() => fileRef.current?.click()}
             className="ess-btn-blue px-3.5 py-1.5 rounded text-xs font-bold flex items-center gap-1.5"
           >
-            <Upload className="w-3.5 h-3.5 text-amber-300" /> Import File Preview
+            <Upload className="w-3.5 h-3.5 text-amber-300" /> Import CAD / GIS File
           </button>
           {importedRecords && (
             <button
@@ -494,7 +476,7 @@ export const CentralImportExportView: React.FC = () => {
           {/* Section 6: Explicit CRS & Unit Pre-Transfer Inspection */}
           <div className="ess-panel overflow-hidden shrink-0">
             <div className="ess-panel-header px-3 py-1.5 font-bold">
-              2. Source ↔ Destination CRS &amp; Unit Inspection (No Silent Assumptions)
+              2. Coordinate System &amp; Unit Validation
             </div>
             <div className="p-3 bg-white space-y-2.5">
               <div className="grid grid-cols-2 gap-2">
@@ -558,6 +540,30 @@ export const CentralImportExportView: React.FC = () => {
                 >
                   <Download className="w-4 h-4" /> Export {selectedFormat} ({previewRecords.length} rows)
                 </button>
+                <button
+                  type="button"
+                  onClick={() => {
+                    if (previewRecords.length === 0) return;
+                    exportTableToPdf({
+                      fileName: `${outputName.trim() || 'Survey_Export'}.pdf`,
+                      title: `Coordinate Schedule — ${outputName.trim() || 'Survey Export'}`,
+                      subtitle: `${previewRecords.length} Records | CRS: ${destCrs.code}`,
+                      headers: ['Label', 'Type', 'Layer', 'X / Easting', 'Y / Northing', 'Z / Elev'],
+                      rows: previewRecords.map((r) => [
+                        r.label,
+                        r.entityType,
+                        r.layer,
+                        Number.isFinite(r.x) ? r.x.toFixed(3) : 'INVALID',
+                        Number.isFinite(r.y) ? r.y.toFixed(3) : 'INVALID',
+                        r.z.toFixed(3),
+                      ]),
+                    });
+                    notify('success', 'PDF Exported', `Saved "${outputName.trim() || 'Survey_Export'}.pdf".`);
+                  }}
+                  className="ess-btn-white py-2 px-3 rounded font-bold flex items-center gap-1"
+                >
+                  <FileText className="w-4 h-4 text-red-700" /> .PDF
+                </button>
                 {importedRecords && (
                   <button
                     type="button"
@@ -571,33 +577,6 @@ export const CentralImportExportView: React.FC = () => {
             </div>
           </div>
 
-          {/* Column Mapping if Tabular Import Active */}
-          {importHeaders.length > 0 && (
-            <div className="ess-panel overflow-hidden shrink-0">
-              <div className="ess-panel-header px-3 py-1.5 font-bold">
-                3. Column Mapping ({importedSourceFile})
-              </div>
-              <div className="p-3 bg-white grid grid-cols-2 gap-2">
-                {(
-                  [
-                    ['Label / ID', colLabel, (v: string) => { setColLabel(v); applyColumnMapping(rawImportRows, v, colX, colY, colZ); }],
-                    ['X / Easting / Lon', colX, (v: string) => { setColX(v); applyColumnMapping(rawImportRows, colLabel, v, colY, colZ); }],
-                    ['Y / Northing / Lat', colY, (v: string) => { setColY(v); applyColumnMapping(rawImportRows, colLabel, colX, v, colZ); }],
-                    ['Z / Elevation', colZ, (v: string) => { setColZ(v); applyColumnMapping(rawImportRows, colLabel, colX, colY, v); }],
-                  ] as const
-                ).map(([lbl, val, onChg]) => (
-                  <div key={lbl}>
-                    <label className="block font-bold text-slate-700 mb-0.5">{lbl}</label>
-                    <select value={val} onChange={(e) => onChg(e.target.value)} className="ess-input w-full">
-                      {importHeaders.map((h) => (
-                        <option key={h} value={h}>{h}</option>
-                      ))}
-                    </select>
-                  </div>
-                ))}
-              </div>
-            </div>
-          )}
         </div>
 
         {/* RIGHT 7 COLS: IMPORT/EXPORT PREVIEW + TRANSFER HISTORY */}

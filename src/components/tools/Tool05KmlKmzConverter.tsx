@@ -2,6 +2,8 @@ import React, { useMemo, useRef, useState } from 'react';
 import {
   AlertTriangle,
   Archive,
+  ChevronDown,
+  ChevronRight,
   Download,
   FileCode2,
   FileSpreadsheet,
@@ -14,9 +16,9 @@ import {
 import { useSuite } from '../../context/SuiteContext';
 import { SAMPLE_KML_UTM_POINTS } from '../../data/toolsCatalog';
 import { AutodeskIntegrationManager } from '../../services/autodesk/AutodeskIntegrationManager';
-import { ExcelExportService, ExcelImportService } from '../../services/autodesk/CentralImportExportService';
+import { ExcelExportService } from '../../services/autodesk/CentralImportExportService';
 import { utmToLatLon, validateLatLon, validateUtm } from '../../services/coordinateMath';
-import { guessColumn } from '../../services/excelService';
+import { SurveySheetBridge } from '../../services/excel';
 import {
   exportKmlOrKmz,
   generateKmlXml,
@@ -26,6 +28,7 @@ import {
 } from '../../services/kmlService';
 import { ActiveProjectBar } from '../ActiveProjectBar';
 import { GeoMapPreview } from '../GeoMapPreview';
+import { SpreadsheetDataConnector } from '../SpreadsheetDataConnector';
 import { ToolHeaderBanner } from '../ToolHeaderBanner';
 
 type KmlTab = 'excel-to-kml' | 'cad-to-kml' | 'kml-to-excel' | 'kml-to-kmz' | 'kmz-to-kml';
@@ -42,11 +45,10 @@ interface RawKmlRow {
 export const Tool05KmlKmzConverter: React.FC = () => {
   const { drawing, autodeskStatus, settings, navigate, addReport, notify, setCodeModal } = useSuite();
 
-  const excelInputRef = useRef<HTMLInputElement | null>(null);
   const kmlFileInputRef = useRef<HTMLInputElement | null>(null);
 
   const [tab, setTab] = useState<KmlTab>('excel-to-kml');
-  const [sourceFile, setSourceFile] = useState('Road_Coordinates_UTM45N.xlsx');
+  const [sourceFile, setSourceFile] = useState('Active Survey Data Sheet');
   const [outputName, setOutputName] = useState('Road_Alignment');
   const [outputFormat, setOutputFormat] = useState<'KML' | 'KMZ'>('KMZ');
 
@@ -64,6 +66,7 @@ export const Tool05KmlKmzConverter: React.FC = () => {
   const [exportLine, setExportLine] = useState(true);
   const [exportPolygon, setExportPolygon] = useState(false);
   const [includeElevation, setIncludeElevation] = useState(true);
+  const [showAdvancedStyling, setShowAdvancedStyling] = useState(false);
 
   const [rows, setRows] = useState<RawKmlRow[]>(() =>
     SAMPLE_KML_UTM_POINTS.map((p) => ({
@@ -137,42 +140,82 @@ export const Tool05KmlKmzConverter: React.FC = () => {
     return { features, errors };
   }, [tab, rows, inputCrs, utmZone, hemisphere, parsedKmlFeatures]);
 
-  const handleImportExcel = async (e: React.ChangeEvent<HTMLInputElement>) => {
-    const file = e.target.files?.[0];
-    e.target.value = '';
-    if (!file) return;
-    try {
-      const wb = await ExcelImportService.parse(file);
-      const sh = wb.sheets[wb.sheetNames[0]];
-      const pCol = guessColumn(sh.headers, [/point|id|name/i]);
-      const xCol = guessColumn(sh.headers, [/easting|lon|lng|^x$/i]);
-      const yCol = guessColumn(sh.headers, [/northing|lat|^y$/i]);
-      const zCol = guessColumn(sh.headers, [/elev|^rl|^z$/i]);
-      const dCol = guessColumn(sh.headers, [/desc|remark|note|type/i]);
+  const handleLoadFromSheet = () => {
+    const { sheetName, points } = SurveySheetBridge.extractCoordinatePoints();
+    if (points.length === 0) {
+      notify('warning', 'Data Sheet Empty', 'Enter or paste coordinate points into the Excel Data Sheet first.');
+      return;
+    }
+    const useGeo =
+      points[0] &&
+      points[0].latitude &&
+      points[0].longitude &&
+      Math.abs(parseFloat(points[0].longitude)) <= 180 &&
+      Math.abs(parseFloat(points[0].latitude)) <= 90;
 
-      // Detect if values look like geographic degrees
-      const firstX = parseFloat(String(sh.rows[0]?.[xCol] ?? ''));
-      const firstY = parseFloat(String(sh.rows[0]?.[yCol] ?? ''));
-      if (Number.isFinite(firstX) && Number.isFinite(firstY) && Math.abs(firstX) <= 180 && Math.abs(firstY) <= 90) {
+    if (useGeo) {
+      setInputCrs('WGS84_GEO');
+    } else {
+      const fx = parseFloat(points[0].easting);
+      const fy = parseFloat(points[0].northing);
+      if (Number.isFinite(fx) && Number.isFinite(fy) && Math.abs(fx) <= 180 && Math.abs(fy) <= 90) {
         setInputCrs('WGS84_GEO');
       } else {
         setInputCrs('WGS84_UTM');
       }
-
-      const loaded: RawKmlRow[] = sh.rows.map((r, i) => ({
-        id: `kml-imp-${Date.now()}-${i}`,
-        pointId: String(r[pCol] ?? `P${i + 1}`),
-        x: String(r[xCol] ?? ''),
-        y: String(r[yCol] ?? ''),
-        z: zCol ? String(r[zCol] ?? '0') : '0',
-        desc: dCol ? String(r[dCol] ?? '') : '',
-      }));
-      setRows(loaded);
-      setSourceFile(file.name);
-      notify('success', 'Data Loaded', `Imported ${loaded.length} records from "${file.name}".`);
-    } catch (err) {
-      notify('error', 'Import Failed', err instanceof Error ? err.message : 'Unable to read file.');
     }
+
+    const stamp = Date.now();
+    const loaded: RawKmlRow[] = points.map((p, i) => ({
+      id: `kml-ss-${stamp}-${i}`,
+      pointId: p.pointId || `P${i + 1}`,
+      x: useGeo ? p.longitude : p.easting,
+      y: useGeo ? p.latitude : p.northing,
+      z: p.elevation || '0',
+      desc: p.description || '',
+    }));
+    setRows(loaded);
+    setSourceFile(`Data Sheet (${sheetName})`);
+    notify('success', 'Loaded from Data Sheet', `Loaded ${loaded.length} coordinates directly from "${sheetName}".`);
+  };
+
+  const handlePasteMatrix = (matrix: string[][], hadHeaders: boolean) => {
+    const headers = hadHeaders ? matrix[0] : [];
+    const dataRows = hadHeaders ? matrix.slice(1) : matrix;
+    if (dataRows.length === 0) {
+      notify('error', 'No Rows Found', 'Clipboard contained headers only.');
+      return;
+    }
+    const findHdr = (re: RegExp, fallback: number) => {
+      const idx = headers.findIndex((h) => re.test(h));
+      return idx >= 0 ? idx : fallback;
+    };
+    const pCol = hadHeaders ? findHdr(/point|id|name/i, 0) : 0;
+    const xCol = hadHeaders ? findHdr(/easting|lon|lng|^x$/i, 1) : 1;
+    const yCol = hadHeaders ? findHdr(/northing|lat|^y$/i, 2) : 2;
+    const zCol = hadHeaders ? findHdr(/elev|^rl|^z$/i, 3) : 3;
+    const dCol = hadHeaders ? findHdr(/desc|remark|note|type/i, 4) : 4;
+
+    const firstX = parseFloat(String(dataRows[0]?.[xCol] ?? ''));
+    const firstY = parseFloat(String(dataRows[0]?.[yCol] ?? ''));
+    if (Number.isFinite(firstX) && Number.isFinite(firstY) && Math.abs(firstX) <= 180 && Math.abs(firstY) <= 90) {
+      setInputCrs('WGS84_GEO');
+    } else {
+      setInputCrs('WGS84_UTM');
+    }
+
+    const stamp = Date.now();
+    const loaded: RawKmlRow[] = dataRows.map((r, i) => ({
+      id: `kml-pst-${stamp}-${i}`,
+      pointId: String(r[pCol] ?? `P${i + 1}`).trim(),
+      x: String(r[xCol] ?? '').trim(),
+      y: String(r[yCol] ?? '').trim(),
+      z: String(r[zCol] ?? '0').trim() || '0',
+      desc: String(r[dCol] ?? '').trim(),
+    }));
+    setRows(loaded);
+    setSourceFile('Pasted from Clipboard');
+    notify('success', 'Data Pasted', `Loaded ${loaded.length} records from clipboard.`);
   };
 
   const handleLoadFromCadWorkspace = () => {
@@ -198,7 +241,7 @@ export const Tool05KmlKmzConverter: React.FC = () => {
     }
     setRows(extracted);
     setSourceFile(drawing.fileName);
-    AutodeskIntegrationManager.logging.record('INFO', 'AUTOCAD', 'Tool 05', `Extracted ${extracted.length} coordinates from "${drawing.fileName}" via AutoCADDataExtractionService.`);
+    AutodeskIntegrationManager.logging.record('INFO', 'AUTOCAD', 'Tool 05', `Extracted ${extracted.length} coordinates from "${drawing.fileName}".`);
     notify('success', 'CAD Geometry Loaded', `Extracted ${extracted.length} coordinate vertices from "${drawing.fileName}".`);
   };
 
@@ -358,22 +401,7 @@ export const Tool05KmlKmzConverter: React.FC = () => {
         onApplyProjectContext={(proj) => {
           setUtmZone(proj.utmZone);
           setHemisphere(proj.hemisphere);
-          notify('info', 'Project CRS Synced', `Applied UTM Zone ${proj.utmZone}${proj.hemisphere} from project ${proj.projectId}.`);
-        }}
-        onLoadValidatedData={(ds) => {
-          setTab('excel-to-kml');
-          setSourceFile(`${ds.sourceFileName} (Validated)`);
-          setRows(
-            ds.validRecords.map((r, i) => ({
-              id: `vk-${i}`,
-              pointId: r.current.pointId || `P${i + 1}`,
-              x: r.parsedEasting !== null ? r.parsedEasting.toFixed(3) : r.current.easting,
-              y: r.parsedNorthing !== null ? r.parsedNorthing.toFixed(3) : r.current.northing,
-              z: r.parsedElevation !== null ? r.parsedElevation.toFixed(3) : r.current.elevation || '0.000',
-              desc: r.current.description || r.current.code || '',
-            }))
-          );
-          notify('success', 'Loaded Validated Coordinates', `Loaded ${ds.validRecords.length} clean points from Tool 13.`);
+          notify('info', 'Project CRS Synced', `Applied UTM Zone ${proj.utmZone}${proj.hemisphere} from "${proj.projectName}".`);
         }}
       />
 
@@ -381,7 +409,7 @@ export const Tool05KmlKmzConverter: React.FC = () => {
       <div className="flex flex-wrap items-center gap-1.5 shrink-0">
         {(
           [
-            ['excel-to-kml', 'Excel / CSV to KML/KMZ'],
+            ['excel-to-kml', 'Data Sheet to KML/KMZ'],
             ['cad-to-kml', 'AutoCAD (DXF) to KML/KMZ'],
             ['kml-to-excel', 'KML/KMZ to Excel'],
             ['kml-to-kmz', 'KML → KMZ'],
@@ -413,19 +441,18 @@ export const Tool05KmlKmzConverter: React.FC = () => {
             <div className="ess-panel">
               <div className="ess-panel-header px-3 py-1.5 text-xs font-bold">1. Input Source</div>
               <div className="p-3 space-y-2 text-xs">
-                <input ref={excelInputRef} type="file" accept=".xlsx,.xls,.csv" onChange={handleImportExcel} className="hidden" />
                 <input ref={kmlFileInputRef} type="file" accept=".kml,.kmz" onChange={handleImportKmlOrKmz} className="hidden" />
 
                 {tab === 'excel-to-kml' && (
-                  <div className="flex items-center gap-1.5">
-                    <input type="text" readOnly value={sourceFile} className="ess-input flex-1 bg-slate-50 font-mono text-xs" />
-                    <button
-                      type="button"
-                      onClick={() => excelInputRef.current?.click()}
-                      className="px-2.5 py-1.5 rounded bg-amber-400 hover:bg-amber-500 border border-amber-600 text-slate-900"
-                    >
-                      <FolderOpen className="w-4 h-4" />
-                    </button>
+                  <div className="space-y-2">
+                    <div className="text-[11px] text-slate-600 font-mono truncate">
+                      Source: <strong className="text-slate-900">{sourceFile}</strong>
+                    </div>
+                    <SpreadsheetDataConnector
+                      compact
+                      onLoadFromSheet={handleLoadFromSheet}
+                      onPasteMatrix={handlePasteMatrix}
+                    />
                   </div>
                 )}
 
@@ -533,50 +560,65 @@ export const Tool05KmlKmzConverter: React.FC = () => {
                     </div>
                   )}
 
-                  <div className="grid grid-cols-3 gap-2 pt-1">
-                    <div>
-                      <label className="block text-[10px] font-semibold text-slate-600">Point Color</label>
-                      <input type="color" value={pointColor} onChange={(e) => setPointColor(e.target.value)} className="w-full h-7 rounded cursor-pointer" />
-                    </div>
-                    <div>
-                      <label className="block text-[10px] font-semibold text-slate-600">Line Color</label>
-                      <input type="color" value={lineColor} onChange={(e) => setLineColor(e.target.value)} className="w-full h-7 rounded cursor-pointer" />
-                    </div>
-                    <div>
-                      <label className="block text-[10px] font-semibold text-slate-600">Poly Fill</label>
-                      <input type="color" value={polygonFill} onChange={(e) => setPolygonFill(e.target.value)} className="w-full h-7 rounded cursor-pointer" />
-                    </div>
-                  </div>
+                  <div className="pt-1 border-t border-slate-200">
+                    <button
+                      type="button"
+                      onClick={() => setShowAdvancedStyling((v) => !v)}
+                      className="flex items-center gap-1 text-[11px] font-semibold text-blue-800 hover:underline"
+                    >
+                      {showAdvancedStyling ? <ChevronDown className="w-3.5 h-3.5" /> : <ChevronRight className="w-3.5 h-3.5" />}
+                      Advanced Styling &amp; Geometry
+                    </button>
 
-                  <div className="grid grid-cols-2 gap-1.5 pt-1">
-                    <label className="flex items-center gap-1.5 cursor-pointer">
-                      <input type="checkbox" checked={exportPoints} onChange={(e) => setExportPoints(e.target.checked)} />
-                      Export Points
-                    </label>
-                    <label className="flex items-center gap-1.5 cursor-pointer">
-                      <input type="checkbox" checked={exportLine} onChange={(e) => setExportLine(e.target.checked)} />
-                      Connect Line
-                    </label>
-                    <label className="flex items-center gap-1.5 cursor-pointer">
-                      <input type="checkbox" checked={exportPolygon} onChange={(e) => setExportPolygon(e.target.checked)} />
-                      Closed Polygon
-                    </label>
-                    <label className="flex items-center gap-1.5 cursor-pointer">
-                      <input type="checkbox" checked={includeElevation} onChange={(e) => setIncludeElevation(e.target.checked)} />
-                      Elevation (Z)
-                    </label>
-                  </div>
+                    {showAdvancedStyling && (
+                      <div className="mt-2 space-y-2">
+                        <div className="grid grid-cols-3 gap-2">
+                          <div>
+                            <label className="block text-[10px] font-semibold text-slate-600">Point Color</label>
+                            <input type="color" value={pointColor} onChange={(e) => setPointColor(e.target.value)} className="w-full h-7 rounded cursor-pointer" />
+                          </div>
+                          <div>
+                            <label className="block text-[10px] font-semibold text-slate-600">Line Color</label>
+                            <input type="color" value={lineColor} onChange={(e) => setLineColor(e.target.value)} className="w-full h-7 rounded cursor-pointer" />
+                          </div>
+                          <div>
+                            <label className="block text-[10px] font-semibold text-slate-600">Poly Fill</label>
+                            <input type="color" value={polygonFill} onChange={(e) => setPolygonFill(e.target.value)} className="w-full h-7 rounded cursor-pointer" />
+                          </div>
+                        </div>
 
-                  <div className="flex items-center gap-2">
-                    <label className="text-[11px] font-semibold text-slate-700 shrink-0">Line Width:</label>
-                    <input
-                      type="number"
-                      min={1}
-                      max={10}
-                      value={lineWidth}
-                      onChange={(e) => setLineWidth(parseFloat(e.target.value) || 3)}
-                      className="ess-input w-20 text-xs font-mono"
-                    />
+                        <div className="grid grid-cols-2 gap-1.5">
+                          <label className="flex items-center gap-1.5 cursor-pointer">
+                            <input type="checkbox" checked={exportPoints} onChange={(e) => setExportPoints(e.target.checked)} />
+                            Export Points
+                          </label>
+                          <label className="flex items-center gap-1.5 cursor-pointer">
+                            <input type="checkbox" checked={exportLine} onChange={(e) => setExportLine(e.target.checked)} />
+                            Connect Line
+                          </label>
+                          <label className="flex items-center gap-1.5 cursor-pointer">
+                            <input type="checkbox" checked={exportPolygon} onChange={(e) => setExportPolygon(e.target.checked)} />
+                            Closed Polygon
+                          </label>
+                          <label className="flex items-center gap-1.5 cursor-pointer">
+                            <input type="checkbox" checked={includeElevation} onChange={(e) => setIncludeElevation(e.target.checked)} />
+                            Elevation (Z)
+                          </label>
+                        </div>
+
+                        <div className="flex items-center gap-2">
+                          <label className="text-[11px] font-semibold text-slate-700 shrink-0">Line Width:</label>
+                          <input
+                            type="number"
+                            min={1}
+                            max={10}
+                            value={lineWidth}
+                            onChange={(e) => setLineWidth(parseFloat(e.target.value) || 3)}
+                            className="ess-input w-20 text-xs font-mono"
+                          />
+                        </div>
+                      </div>
+                    )}
                   </div>
                 </div>
               </div>

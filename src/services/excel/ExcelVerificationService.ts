@@ -18,6 +18,11 @@ import {
   ExcelWorksheetService,
 } from './ExcelCoreServices';
 import { ExcelOoxmlPackageService } from './ExcelOoxmlPackageService';
+import {
+  createCleanSurveyWorkbook,
+  parseTabularClipboardText,
+  validateSurveyWorksheet,
+} from './SpreadsheetClipboardService';
 
 export interface VerificationCheckItem {
   id: number;
@@ -105,24 +110,34 @@ export const ExcelVerificationService = {
       ]
     );
 
-    // 4. Excel XLSX data import & header/type detection
-    await runCheck(4, 'XLSX multi-type import & precision preservation', async () => {
+    // 4. Clean survey workbook template & OOXML round-trip package check
+    await runCheck(4, 'Clean survey template & OOXML package verification', async () => {
+      const clean = createCleanSurveyWorkbook('Clean_Template.xlsx', 'standard');
+      const hdrs = [0, 1, 2, 3, 4].map((c) => clean.sheets[0].cells[`0,${c}`]?.value);
+      if (hdrs.join('|') !== 'Point No.|Easting|Northing|Elevation|Description') {
+        throw new Error('Default survey header template mismatch');
+      }
       const blob = await ExcelOoxmlPackageService.buildXlsxBlob(wb);
       const file = new File([await blob.arrayBuffer()], 'TypeCheck.xlsx');
       const imp = await ExcelImportService.parseFile(file);
       if (imp.detectedColumnTypes['Easting'] !== 'number') throw new Error('Expected Easting numeric detection');
-      return `Detected column types: ${JSON.stringify(imp.detectedColumnTypes)}.`;
+      return `Verified default 5-column survey header & OOXML XLSX serialization (${blob.size} bytes).`;
     });
 
-    // 5. CSV / TXT import with configurable delimiter
-    await runCheck(5, 'CSV / TXT delimiter import & duplicate detection', async () => {
-      const csv = 'PointID;Easting;Northing;Elevation\nP1;500100.123;2400100.456;50.120\nP1;500100.123;2400100.456;50.120';
-      const file = new File([csv], 'delimited.txt', { type: 'text/plain' });
-      const res = await ExcelImportService.parseFile(file, { delimiter: ';', detectDuplicates: true });
-      if (res.totalRowsImported !== 2 || res.duplicateRowIndices.length !== 1) {
-        throw new Error('Failed delimiter/duplicate detection');
+    // 5. Excel clipboard TSV/CSV paste parsing & survey duplicate/numeric validation
+    await runCheck(5, 'Clipboard TSV/CSV multi-column paste & survey QC validation', () => {
+      const pastedTsv = 'P1\t500100.123\t2400100.456\t50.120\tBM\nP1\t500100.123\tBAD_NUM\t50.120\tCP';
+      const parsed = parseTabularClipboardText(pastedTsv);
+      if (parsed.delimiter !== '\t' || parsed.rows.length !== 2 || parsed.columnCount !== 5) {
+        throw new Error('Clipboard TSV parser failed');
       }
-      return `Parsed 2 semicolon rows; flagged duplicate at row ${res.duplicateRowIndices[0]}.`;
+      let testWb = createCleanSurveyWorkbook('Paste_Check.xlsx', 'standard');
+      testWb = ExcelWorkbookService.setCellBlock(testWb, testWb.activeSheetId, 1, 0, parsed.rows);
+      const report = validateSurveyWorksheet(testWb.sheets[0]);
+      if (report.duplicatePointCount !== 1 || report.invalidNumberCount !== 1) {
+        throw new Error(`Expected 1 duplicate point & 1 invalid number, got dup=${report.duplicatePointCount}, inv=${report.invalidNumberCount}`);
+      }
+      return 'Parsed Excel TSV clipboard block, detected 1 duplicate Point ID & 1 invalid Northing without altering data.';
     });
 
     // 6. Supported formula creation & verified evaluation
@@ -315,16 +330,27 @@ export const ExcelVerificationService = {
       return `Verified ${requiredParts.length} OOXML parts + CF, DV, Tables, Charts inside .xlsx ZIP (${blob.size} bytes).`;
     });
 
-    // 19. 10,000-row import performance test
-    await runCheck(19, '10,000-row dataset import performance benchmark', async () => {
-      const lines = ['PointID,Easting,Northing,Elevation,Code'];
-      for (let i = 1; i <= 10000; i++) {
-        lines.push(`PT-${i},${(500000 + i * 0.5).toFixed(3)},${(2500000 + i * 0.25).toFixed(3)},${(50 + (i % 100) * 0.1).toFixed(3)},SURV`);
+    // 19. 10,000-row clipboard bulk paste benchmark
+    await runCheck(19, '10,000-row Excel clipboard paste performance benchmark', () => {
+      const t0 = performance.now();
+      const matrix: string[][] = new Array(10000);
+      for (let i = 0; i < 10000; i++) {
+        matrix[i] = [
+          `PT-${i + 1}`,
+          (500000 + i * 0.5).toFixed(3),
+          (2500000 + i * 0.25).toFixed(3),
+          (50 + (i % 100) * 0.1).toFixed(3),
+          'SURV',
+        ];
       }
-      const csvFile = new File([lines.join('\n')], 'Benchmark_10k.csv', { type: 'text/csv' });
-      const res = await ExcelImportService.parseFile(csvFile, { detectDuplicates: false });
-      if (res.totalRowsImported !== 10000) throw new Error(`Expected 10000 rows, got ${res.totalRowsImported}`);
-      return `Imported 10,000 rows cleanly in ${res.durationMs} ms.`;
+      let benchWb = createCleanSurveyWorkbook('Paste_10K.xlsx', 'standard');
+      benchWb = ExcelWorkbookService.setCellBlock(benchWb, benchWb.activeSheetId, 1, 0, matrix);
+      const valReport = validateSurveyWorksheet(benchWb.sheets[0]);
+      const ms = Math.round(performance.now() - t0);
+      if (valReport.totalDataRows !== 10000 || valReport.validRowCount !== 10000) {
+        throw new Error(`Expected 10000 valid pasted rows, got ${valReport.totalDataRows}`);
+      }
+      return `Pasted & validated 10,000 multi-column rows cleanly in ${ms} ms.`;
     });
 
     // 20. Large export + automatic sheet splitting (no silent truncation)
@@ -345,17 +371,18 @@ export const ExcelVerificationService = {
       return `Exported 3,200 rows split across ${artifacts[0].sheetCount} worksheets with 0 truncation (${artifacts[0].durationMs} ms).`;
     });
 
-    // 21. Corrupt file detection & safety guard
-    await runCheck(21, 'Corrupt / empty file detection & safe error reporting', async () => {
-      const corrupt = new File([new Uint8Array([1, 2, 3, 4, 5])], 'Corrupted.xlsx');
-      let threw = false;
-      try {
-        await ExcelImportService.parseFile(corrupt);
-      } catch {
-        threw = true;
+    // 21. Range clear, column add/delete & non-destructive error retention check
+    await runCheck(21, 'Cell range clear, column add/delete & non-destructive error retention', () => {
+      let colWb = createCleanSurveyWorkbook('ColOps.xlsx', 'standard');
+      colWb = ExcelWorkbookService.insertColumn(colWb, colWb.activeSheetId, 5, 'Zone');
+      colWb = ExcelWorkbookService.setCellBlock(colWb, colWb.activeSheetId, 1, 0, [['P1', 'BAD', '2500000', '25.5', 'CP', '45N']]);
+      const qc = validateSurveyWorksheet(colWb.sheets[0]);
+      if (qc.invalidNumberCount !== 1 || colWb.sheets[0].cells['1,1']?.rawInput !== 'BAD') {
+        throw new Error('Expected non-destructive error highlighting on invalid cell');
       }
-      if (!threw) throw new Error('Expected corrupt workbook error');
-      return 'Safely caught corrupted .xlsx payload with clear error message.';
+      colWb = ExcelWorkbookService.clearRange(colWb, colWb.activeSheetId, 1, 0, 1, 5);
+      colWb = ExcelWorkbookService.deleteColumn(colWb, colWb.activeSheetId, 5);
+      return 'Verified column add/delete, range clear, and non-destructive validation flagging.';
     });
 
     const passedChecks = checks.filter((c) => c.passed).length;

@@ -1,11 +1,12 @@
-import React, { useEffect, useMemo, useRef, useState } from 'react';
+import React, { useEffect, useMemo, useState } from 'react';
 import {
   AlertTriangle,
   CheckCircle2,
+  ChevronDown,
+  ChevronRight,
   Download,
   FileCode2,
   FileSpreadsheet,
-  FolderOpen,
   Play,
   Plus,
   RotateCcw,
@@ -17,21 +18,18 @@ import {
 import { useSuite } from '../../context/SuiteContext';
 import { SAMPLE_TEXT_POINTS } from '../../data/toolsCatalog';
 import { AutodeskIntegrationManager } from '../../services/autodesk/AutodeskIntegrationManager';
-import { AutoLispIntegrationManager } from '../../services/autolisp/AutoLispIntegrationManager';
-import { ExcelExportService, ExcelImportService } from '../../services/autodesk/CentralImportExportService';
+import { ExcelExportService } from '../../services/autodesk/CentralImportExportService';
 import {
   downloadTextFile,
   generateDxfFromEntities,
   nextCadHandle,
 } from '../../services/cadService';
-import {
-  guessColumn,
-  ParsedWorkbook,
-} from '../../services/excelService';
-import { processInChunks } from '../../services/progressUtils';
+import { SurveySheetBridge } from '../../services/excel';
+import { guessColumn } from '../../services/excelService';
 import { CAD_COLOR_MAP, CadColorName, CadEntity } from '../../types/survey';
 import { ActiveProjectBar } from '../ActiveProjectBar';
 import { CadCanvas, CadPreviewPoint } from '../CadCanvas';
+import { SpreadsheetDataConnector } from '../SpreadsheetDataConnector';
 import { ToolHeaderBanner } from '../ToolHeaderBanner';
 
 interface TextPointRow {
@@ -55,16 +53,10 @@ export const Tool01TextPlotter: React.FC = () => {
     notify,
     requestConfirm,
     setCodeModal,
-    startOperation,
-    updateOperation,
-    finishOperation,
   } = useSuite();
 
-  const fileInputRef = useRef<HTMLInputElement | null>(null);
-
-  const [fileName, setFileName] = useState('Sample_Control_Points.xlsx');
-  const [workbook, setWorkbook] = useState<ParsedWorkbook | null>(null);
-  const [selectedSheet, setSelectedSheet] = useState('Sheet1');
+  const [sourceLabel, setSourceLabel] = useState('Active Data Source');
+  const [rawTable, setRawTable] = useState<{ headers: string[]; rows: Record<string, string>[] } | null>(null);
   const [headers, setHeaders] = useState<string[]>(['PointID', 'Easting', 'Northing', 'Elevation']);
   const [colEasting, setColEasting] = useState('Easting');
   const [colNorthing, setColNorthing] = useState('Northing');
@@ -109,50 +101,31 @@ export const Tool01TextPlotter: React.FC = () => {
   const [suffix, setSuffix] = useState<string>(savedCfg?.suffix ?? '');
   const [plotPointMarker, setPlotPointMarker] = useState<boolean>(savedCfg?.plotPointMarker ?? true);
   const [zoomExtents, setZoomExtents] = useState<boolean>(savedCfg?.zoomExtents ?? true);
+  const [showAdvanced, setShowAdvanced] = useState<boolean>(false);
 
-  useEffect(() => {
-    const pts = rows
-      .map((r) => ({
-        pointId: r.pointId || 'PT',
-        x: parseFloat(r.easting),
-        y: parseFloat(r.northing),
-        z: parseFloat(r.elevation) || 0,
-        label: `${usePrefix ? prefix : ''}${r.pointId}${useSuffix ? suffix : ''}`,
-        layer,
-      }))
-      .filter((p) => Number.isFinite(p.x) && Number.isFinite(p.y));
-    AutoLispIntegrationManager.setToolContext('tool-01', {
-      points: pts,
-      layer,
-      color,
-      textHeight,
-      rotationDeg: rotation,
-      textStyle,
-    });
-  }, [rows, layer, color, textHeight, rotation, textStyle, usePrefix, prefix, useSuffix, suffix]);
-
-  const applyWorkbookSheet = (
-    wb: ParsedWorkbook,
-    sheetName: string,
+  const applyRawTable = (
+    hdrs: string[],
+    rawRows: Record<string, string>[],
+    label: string,
     overrideCols?: { e: string; n: string; t: string; z: string }
   ) => {
-    const sh = wb.sheets[sheetName];
-    if (!sh) return;
-    setSelectedSheet(sheetName);
-    setHeaders(sh.headers);
+    setSourceLabel(label);
+    setRawTable({ headers: hdrs, rows: rawRows });
+    setHeaders(hdrs);
 
-    const eCol = overrideCols?.e || guessColumn(sh.headers, [/^easting/i, /^x$/i, /\(x\)/i, /^e$/i]);
-    const nCol = overrideCols?.n || guessColumn(sh.headers, [/^northing/i, /^y$/i, /\(y\)/i, /^n$/i]);
-    const tCol = overrideCols?.t || guessColumn(sh.headers, [/point/i, /text/i, /label/i, /id/i, /name/i, /chainage/i]);
-    const zCol = overrideCols?.z || guessColumn(sh.headers, [/elev/i, /^z$/i, /^rl/i, /level/i]);
+    const eCol = overrideCols?.e || guessColumn(hdrs, [/^easting/i, /^x$/i, /\(x\)/i, /^e$/i]);
+    const nCol = overrideCols?.n || guessColumn(hdrs, [/^northing/i, /^y$/i, /\(y\)/i, /^n$/i]);
+    const tCol = overrideCols?.t || guessColumn(hdrs, [/point/i, /text/i, /label/i, /id/i, /name/i, /chainage/i]);
+    const zCol = overrideCols?.z || guessColumn(hdrs, [/elev/i, /^z$/i, /^rl/i, /level/i]);
 
     setColEasting(eCol);
     setColNorthing(nCol);
     setColText(tCol);
-    setColElevation(sh.headers.includes(zCol) ? zCol : '');
+    setColElevation(hdrs.includes(zCol) ? zCol : '');
 
-    const mapped: TextPointRow[] = sh.rows.map((r, idx) => ({
-      id: `imp-${Date.now()}-${idx}`,
+    const stamp = Date.now();
+    const mapped: TextPointRow[] = rawRows.map((r, idx) => ({
+      id: `ss-${stamp}-${idx}`,
       pointId: String(r[tCol] ?? `P${idx + 1}`),
       easting: String(r[eCol] ?? ''),
       northing: String(r[nCol] ?? ''),
@@ -162,81 +135,34 @@ export const Tool01TextPlotter: React.FC = () => {
     setSelectedRowId(mapped[0]?.id ?? null);
   };
 
-  const handleFileImport = async (e: React.ChangeEvent<HTMLInputElement>) => {
-    const file = e.target.files?.[0];
-    e.target.value = '';
-    if (!file) return;
-    const signal = startOperation({
-      title: `Tool 01 — Importing Coordinates (${file.name})`,
-      stage: 'Reading Workbook File',
-      cancellable: true,
-    });
-    try {
-      const parsed = await ExcelImportService.parse(file, {
-        signal,
-        onProgress: (pct, detail, metrics) => {
-          updateOperation({
-            pct: Math.round(pct * 0.65),
-            stage: metrics?.stage || detail,
-            processedRecords: metrics?.processed ?? 0,
-            totalRecords: metrics?.total ?? 0,
-          });
-        },
-      });
-      const sheetName = parsed.sheetNames[0];
-      const sh = parsed.sheets[sheetName];
-      const eCol = guessColumn(sh.headers, [/^easting/i, /^x$/i, /\(x\)/i, /^e$/i]);
-      const nCol = guessColumn(sh.headers, [/^northing/i, /^y$/i, /\(y\)/i, /^n$/i]);
-      const tCol = guessColumn(sh.headers, [/point/i, /text/i, /label/i, /id/i, /name/i, /chainage/i]);
-      const zCol = guessColumn(sh.headers, [/elev/i, /^z$/i, /^rl/i, /level/i]);
-
-      const stamp = Date.now();
-      const mapped = await processInChunks(
-        sh.rows,
-        {
-          chunkSize: 3000,
-          stageLabel: 'Mapping Coordinate Columns',
-          signal,
-          onProgress: (pct, _msg, metrics) => {
-            updateOperation({
-              pct: 65 + Math.round(pct * 0.35),
-              stage: metrics?.stage || 'Mapping Coordinate Columns',
-              processedRecords: metrics?.processed ?? sh.rows.length,
-              totalRecords: metrics?.total ?? sh.rows.length,
-            });
-          },
-        },
-        (r, idx): TextPointRow => ({
-          id: `imp-${stamp}-${idx}`,
-          pointId: String(r[tCol] ?? `P${idx + 1}`),
-          easting: String(r[eCol] ?? ''),
-          northing: String(r[nCol] ?? ''),
-          elevation: zCol ? String(r[zCol] ?? '') : '',
-        })
-      );
-
-      setFileName(parsed.fileName);
-      setWorkbook(parsed);
-      setSelectedSheet(sheetName);
-      setHeaders(sh.headers);
-      setColEasting(eCol);
-      setColNorthing(nCol);
-      setColText(tCol);
-      setColElevation(sh.headers.includes(zCol) ? zCol : '');
-      setRows(mapped);
-      setSelectedRowId(mapped[0]?.id ?? null);
-
-      AutodeskIntegrationManager.logging.record('SUCCESS', 'IMPORT_EXPORT', 'Tool 01', `Imported "${parsed.fileName}" (${mapped.length} rows).`);
-      notify('success', 'Data Imported', `Loaded ${mapped.length.toLocaleString()} points from "${parsed.fileName}".`);
-    } catch (err) {
-      if (err instanceof DOMException && err.name === 'AbortError') {
-        notify('warning', 'Import Cancelled', `Cancelled coordinate import from "${file.name}".`);
-      } else {
-        notify('error', 'Import Error', err instanceof Error ? err.message : 'Unable to parse file.');
-      }
-    } finally {
-      finishOperation();
+  const handleLoadFromDataSheet = () => {
+    const ds = SurveySheetBridge.extractTabularDataset();
+    if (ds.rows.length === 0) {
+      notify('warning', 'Data Sheet Empty', 'Enter or paste rows in the Integrated Survey Data Sheet first.');
+      return;
     }
+    applyRawTable(ds.headers, ds.rows, ds.fileName);
+    AutodeskIntegrationManager.logging.record('SUCCESS', 'IMPORT_EXPORT', 'Tool 01', `Loaded ${ds.rows.length} points from Data Sheet.`);
+    notify('success', 'Loaded from Data Sheet', `Loaded ${ds.rows.length.toLocaleString()} point(s) from "${ds.fileName}".`);
+  };
+
+  const handlePasteFromExcel = (matrix: string[][], hadHeaders: boolean) => {
+    const hdrs = hadHeaders
+      ? matrix[0].map((h, i) => h.trim() || `Col_${i + 1}`)
+      : ['Point No.', 'Easting', 'Northing', 'Elevation', 'Description'].slice(0, Math.max(3, matrix[0]?.length || 4));
+    const dataRows = (hadHeaders ? matrix.slice(1) : matrix).map((arr) => {
+      const obj: Record<string, string> = {};
+      hdrs.forEach((h, i) => {
+        obj[h] = arr[i] ?? '';
+      });
+      return obj;
+    });
+    if (dataRows.length === 0) {
+      notify('warning', 'No Data Rows', 'Pasted block contains no data rows.');
+      return;
+    }
+    applyRawTable(hdrs, dataRows, 'Pasted from Excel');
+    notify('success', 'Pasted from Excel', `Loaded ${dataRows.length.toLocaleString()} row(s) directly from clipboard.`);
   };
 
   const handleColumnRemap = (which: 'e' | 'n' | 't' | 'z', val: string) => {
@@ -250,8 +176,8 @@ export const Tool01TextPlotter: React.FC = () => {
     setColNorthing(next.n);
     setColText(next.t);
     setColElevation(next.z);
-    if (workbook) {
-      applyWorkbookSheet(workbook, selectedSheet, next);
+    if (rawTable) {
+      applyRawTable(rawTable.headers, rawTable.rows, sourceLabel, next);
     }
   };
 
@@ -391,17 +317,17 @@ export const Tool01TextPlotter: React.FC = () => {
       },
       cadEntities,
       'tool01-text',
-      (tx) => {
+      () => {
         addReport({
           toolId: 'tool-01',
           toolName: 'Tool 01 — AutoCAD Text Plotter',
           title: `Plotted ${validation.valid.length} Text Labels on Layer "${targetLayer}"`,
-          summary: `Transaction ${tx.id}: Valid ${validation.valid.length}, Skipped ${validation.invalidIds.size}, Duplicate Warnings: ${validation.dupCoordIds.size + validation.dupLabelIds.size}.`,
+          summary: `Valid: ${validation.valid.length}, Skipped: ${validation.invalidIds.size}, Duplicates: ${validation.dupCoordIds.size + validation.dupLabelIds.size}.`,
           recordCount: validation.valid.length,
           status: validation.invalidIds.size > 0 ? 'Warning' : 'Success',
           details: [
-            `Adapter: ${tx.apiAdapter} | Layer: ${targetLayer} (${color}) | Text Height: ${textHeight} | Rotation: ${rotation}°`,
-            `Overwrite Mode: ${overwriteText ? 'Enabled' : 'Disabled'} | AutoCAD SCR generated (${scr.split('\n').length} lines)`,
+            `Layer: ${targetLayer} (${color}) | Text Height: ${textHeight} | Rotation: ${rotation}°`,
+            `Overwrite Existing: ${overwriteText ? 'Enabled' : 'Disabled'}`,
           ],
           outputFile: `${targetLayer}_TextPlot.scr`,
         });
@@ -409,7 +335,7 @@ export const Tool01TextPlotter: React.FC = () => {
         notify(
           'success',
           'Plotted to CAD Workspace',
-          `Transaction ${tx.id}: Added ${cadEntities.length} entities and prepared AutoCAD SCR.`
+          `Added ${cadEntities.length} text entities on layer "${targetLayer}" and prepared AutoCAD SCR.`
         );
 
         setCodeModal({
@@ -551,19 +477,6 @@ export const Tool01TextPlotter: React.FC = () => {
         toolNumber="01"
         suggestedInputSubfolder="01_Input/Excel"
         suggestedOutputSubfolder="03_Output/DWG"
-        onLoadValidatedData={(ds) => {
-          setRows(
-            ds.validRecords.map((r, i) => ({
-              id: `val-${i}`,
-              pointId: r.current.pointId || r.current.pointName || `PT-${i + 1}`,
-              easting: r.parsedEasting !== null ? r.parsedEasting.toFixed(3) : r.current.easting,
-              northing: r.parsedNorthing !== null ? r.parsedNorthing.toFixed(3) : r.current.northing,
-              elevation: r.parsedElevation !== null ? r.parsedElevation.toFixed(3) : r.current.elevation || '0.000',
-            }))
-          );
-          setFileName(`${ds.sourceFileName} (Validated)`);
-          notify('success', 'Loaded Validated Data', `Loaded ${ds.validRecords.length} clean records from Tool 13.`);
-        }}
       />
 
       <div className="flex-1 min-h-0 overflow-y-auto pr-1">
@@ -572,50 +485,21 @@ export const Tool01TextPlotter: React.FC = () => {
           <div className="xl:col-span-4 flex flex-col gap-2.5">
             {/* 1. Input Data */}
             <div className="ess-panel">
-              <div className="ess-panel-header px-3 py-1.5 text-xs font-bold">1. Input Data</div>
-              <div className="p-3 space-y-2">
-                <input
-                  ref={fileInputRef}
-                  type="file"
-                  accept=".xlsx,.xls,.csv,.txt"
-                  onChange={handleFileImport}
-                  className="hidden"
+              <div className="ess-panel-header px-3 py-1.5 text-xs font-bold">1. Spreadsheet &amp; Manual Input Data</div>
+              <div className="p-3 space-y-2.5">
+                <SpreadsheetDataConnector
+                  compact
+                  onLoadFromSheet={handleLoadFromDataSheet}
+                  onPasteMatrix={handlePasteFromExcel}
                 />
-                <div className="flex items-center gap-1.5">
-                  <label className="text-xs font-semibold text-slate-700 w-20 shrink-0">Data File :</label>
-                  <input
-                    type="text"
-                    readOnly
-                    value={fileName}
-                    className="ess-input flex-1 min-w-0 bg-slate-50 font-mono text-xs"
-                  />
-                  <button
-                    type="button"
-                    onClick={() => fileInputRef.current?.click()}
-                    title="Browse Excel / CSV File"
-                    className="px-2.5 py-1.5 rounded bg-amber-400 hover:bg-amber-500 border border-amber-600 text-slate-900 shrink-0"
-                  >
-                    <FolderOpen className="w-4 h-4" />
-                  </button>
-                </div>
-
-                <div className="flex items-center gap-1.5">
-                  <label className="text-xs font-semibold text-slate-700 w-20 shrink-0">Sheet :</label>
-                  <select
-                    value={selectedSheet}
-                    onChange={(e) => workbook && applyWorkbookSheet(workbook, e.target.value)}
-                    className="ess-input flex-1 min-w-0 text-xs"
-                  >
-                    {(workbook ? workbook.sheetNames : ['Sheet1']).map((sh) => (
-                      <option key={sh} value={sh}>
-                        {sh}
-                      </option>
-                    ))}
-                  </select>
+                <div className="flex items-center justify-between gap-2 pt-1 border-t border-slate-200">
+                  <span className="text-[11px] text-slate-600 font-mono truncate">
+                    Source: <strong>{sourceLabel}</strong> ({rows.length} rows)
+                  </span>
                   <button
                     type="button"
                     onClick={handleAddRow}
-                    className="ess-btn-green px-2.5 py-1.5 rounded text-xs font-semibold flex items-center gap-1 shrink-0"
+                    className="ess-btn-green px-2.5 py-1 rounded text-xs font-semibold flex items-center gap-1 shrink-0"
                   >
                     <Plus className="w-3.5 h-3.5" /> Add Row
                   </button>
@@ -623,90 +507,13 @@ export const Tool01TextPlotter: React.FC = () => {
               </div>
             </div>
 
-            {/* 2. Column Mapping */}
+            {/* 2. Essential Text Settings */}
             <div className="ess-panel">
-              <div className="ess-panel-header px-3 py-1.5 text-xs font-bold">2. Column Mapping</div>
-              <div className="p-3 grid grid-cols-2 gap-2">
-                <div>
-                  <label className="block text-[11px] font-semibold text-slate-700 mb-0.5">Easting (X) :</label>
-                  <select
-                    value={colEasting}
-                    onChange={(e) => handleColumnRemap('e', e.target.value)}
-                    className="ess-input w-full text-xs"
-                  >
-                    {headers.map((h) => (
-                      <option key={h} value={h}>
-                        {h}
-                      </option>
-                    ))}
-                  </select>
-                </div>
-                <div>
-                  <label className="block text-[11px] font-semibold text-slate-700 mb-0.5">Northing (Y) :</label>
-                  <select
-                    value={colNorthing}
-                    onChange={(e) => handleColumnRemap('n', e.target.value)}
-                    className="ess-input w-full text-xs"
-                  >
-                    {headers.map((h) => (
-                      <option key={h} value={h}>
-                        {h}
-                      </option>
-                    ))}
-                  </select>
-                </div>
-                <div>
-                  <label className="block text-[11px] font-semibold text-slate-700 mb-0.5">Text / Point ID :</label>
-                  <select
-                    value={colText}
-                    onChange={(e) => handleColumnRemap('t', e.target.value)}
-                    className="ess-input w-full text-xs"
-                  >
-                    {headers.map((h) => (
-                      <option key={h} value={h}>
-                        {h}
-                      </option>
-                    ))}
-                  </select>
-                </div>
-                <div>
-                  <label className="block text-[11px] font-semibold text-slate-700 mb-0.5">Elevation (Z) :</label>
-                  <select
-                    value={colElevation}
-                    onChange={(e) => handleColumnRemap('z', e.target.value)}
-                    className="ess-input w-full text-xs"
-                  >
-                    <option value="">(None / Optional)</option>
-                    {headers.map((h) => (
-                      <option key={h} value={h}>
-                        {h}
-                      </option>
-                    ))}
-                  </select>
-                </div>
-              </div>
-            </div>
-
-            {/* 3. Text Settings */}
-            <div className="ess-panel">
-              <div className="ess-panel-header px-3 py-1.5 text-xs font-bold">3. Text Settings</div>
-              <div className="p-3 space-y-2">
-                <div className="grid grid-cols-2 gap-2">
+              <div className="ess-panel-header px-3 py-1.5 text-xs font-bold">2. Text Settings</div>
+              <div className="p-3 space-y-2.5 text-xs">
+                <div className="grid grid-cols-3 gap-2">
                   <div>
-                    <label className="block text-[11px] font-semibold text-slate-700 mb-0.5">Text Style :</label>
-                    <select
-                      value={textStyle}
-                      onChange={(e) => setTextStyle(e.target.value)}
-                      className="ess-input w-full text-xs"
-                    >
-                      <option value="Standard">Standard</option>
-                      <option value="Annotative">Annotative</option>
-                      <option value="RomanS">RomanS</option>
-                      <option value="Arial">Arial</option>
-                    </select>
-                  </div>
-                  <div>
-                    <label className="block text-[11px] font-semibold text-slate-700 mb-0.5">Layer :</label>
+                    <label className="block text-[11px] font-semibold text-slate-700 mb-0.5">Layer</label>
                     <input
                       type="text"
                       value={layer}
@@ -714,11 +521,8 @@ export const Tool01TextPlotter: React.FC = () => {
                       className="ess-input w-full text-xs font-mono"
                     />
                   </div>
-                </div>
-
-                <div className="grid grid-cols-3 gap-2">
                   <div>
-                    <label className="block text-[11px] font-semibold text-slate-700 mb-0.5">Height :</label>
+                    <label className="block text-[11px] font-semibold text-slate-700 mb-0.5">Height</label>
                     <input
                       type="number"
                       step="0.25"
@@ -729,17 +533,7 @@ export const Tool01TextPlotter: React.FC = () => {
                     />
                   </div>
                   <div>
-                    <label className="block text-[11px] font-semibold text-slate-700 mb-0.5">Rotation (°) :</label>
-                    <input
-                      type="number"
-                      step="5"
-                      value={rotation}
-                      onChange={(e) => setRotation(parseFloat(e.target.value) || 0)}
-                      className="ess-input w-full text-xs font-mono"
-                    />
-                  </div>
-                  <div>
-                    <label className="block text-[11px] font-semibold text-slate-700 mb-0.5">Color :</label>
+                    <label className="block text-[11px] font-semibold text-slate-700 mb-0.5">Color</label>
                     <div className="flex items-center gap-1.5">
                       <span
                         className="w-4 h-4 rounded border border-slate-500 shrink-0"
@@ -759,60 +553,160 @@ export const Tool01TextPlotter: React.FC = () => {
                     </div>
                   </div>
                 </div>
-              </div>
-            </div>
 
-            {/* 4. Options */}
-            <div className="ess-panel">
-              <div className="ess-panel-header px-3 py-1.5 text-xs font-bold">4. Options</div>
-              <div className="p-3 grid grid-cols-2 gap-x-3 gap-y-1.5 text-xs text-slate-800">
-                <label className="flex items-center gap-1.5 cursor-pointer">
-                  <input type="checkbox" checked={createLayer} onChange={(e) => setCreateLayer(e.target.checked)} />
-                  <span>Create Layer if missing</span>
-                </label>
-                <label className="flex items-center gap-1.5 cursor-pointer">
+                <label className="flex items-center gap-1.5 cursor-pointer text-slate-800">
                   <input type="checkbox" checked={plotElevation} onChange={(e) => setPlotElevation(e.target.checked)} />
                   <span>Plot Elevation (Z)</span>
                 </label>
-                <label className="flex items-center gap-1.5 cursor-pointer">
-                  <input type="checkbox" checked={overwriteText} onChange={(e) => setOverwriteText(e.target.checked)} />
-                  <span>Overwrite existing text</span>
-                </label>
-                <label className="flex items-center gap-1.5 cursor-pointer">
-                  <input type="checkbox" checked={addCoordAsText} onChange={(e) => setAddCoordAsText(e.target.checked)} />
-                  <span>Add coordinate as text</span>
-                </label>
-                <label className="flex items-center gap-1.5 cursor-pointer">
-                  <input type="checkbox" checked={plotPointMarker} onChange={(e) => setPlotPointMarker(e.target.checked)} />
-                  <span>Plot POINT markers</span>
-                </label>
-                <label className="flex items-center gap-1.5 cursor-pointer">
-                  <input type="checkbox" checked={zoomExtents} onChange={(e) => setZoomExtents(e.target.checked)} />
-                  <span>Zoom to plotted text</span>
-                </label>
-                <div className="flex items-center gap-1.5 col-span-1">
-                  <input type="checkbox" checked={usePrefix} onChange={(e) => setUsePrefix(e.target.checked)} />
-                  <span className="shrink-0">Prefix:</span>
-                  <input
-                    type="text"
-                    value={prefix}
-                    onChange={(e) => setPrefix(e.target.value)}
-                    disabled={!usePrefix}
-                    className="ess-input w-full py-0.5 text-xs font-mono disabled:opacity-50"
-                  />
-                </div>
-                <div className="flex items-center gap-1.5 col-span-1">
-                  <input type="checkbox" checked={useSuffix} onChange={(e) => setUseSuffix(e.target.checked)} />
-                  <span className="shrink-0">Suffix:</span>
-                  <input
-                    type="text"
-                    value={suffix}
-                    onChange={(e) => setSuffix(e.target.value)}
-                    disabled={!useSuffix}
-                    className="ess-input w-full py-0.5 text-xs font-mono disabled:opacity-50"
-                  />
-                </div>
               </div>
+            </div>
+
+            {/* Collapsible Advanced Settings */}
+            <div className="ess-panel">
+              <button
+                type="button"
+                onClick={() => setShowAdvanced((v) => !v)}
+                className="ess-panel-header w-full px-3 py-1.5 text-xs font-bold flex items-center justify-between"
+              >
+                <span>Advanced Settings (Column Mapping &amp; Options)</span>
+                {showAdvanced ? <ChevronDown className="w-3.5 h-3.5" /> : <ChevronRight className="w-3.5 h-3.5" />}
+              </button>
+
+              {showAdvanced && (
+                <div className="p-3 space-y-3 text-xs text-slate-800">
+                  <div className="grid grid-cols-2 gap-2">
+                    <div>
+                      <label className="block text-[11px] font-semibold text-slate-700 mb-0.5">Easting (X) Column</label>
+                      <select
+                        value={colEasting}
+                        onChange={(e) => handleColumnRemap('e', e.target.value)}
+                        className="ess-input w-full text-xs"
+                      >
+                        {headers.map((h) => (
+                          <option key={h} value={h}>
+                            {h}
+                          </option>
+                        ))}
+                      </select>
+                    </div>
+                    <div>
+                      <label className="block text-[11px] font-semibold text-slate-700 mb-0.5">Northing (Y) Column</label>
+                      <select
+                        value={colNorthing}
+                        onChange={(e) => handleColumnRemap('n', e.target.value)}
+                        className="ess-input w-full text-xs"
+                      >
+                        {headers.map((h) => (
+                          <option key={h} value={h}>
+                            {h}
+                          </option>
+                        ))}
+                      </select>
+                    </div>
+                    <div>
+                      <label className="block text-[11px] font-semibold text-slate-700 mb-0.5">Text / Point ID Column</label>
+                      <select
+                        value={colText}
+                        onChange={(e) => handleColumnRemap('t', e.target.value)}
+                        className="ess-input w-full text-xs"
+                      >
+                        {headers.map((h) => (
+                          <option key={h} value={h}>
+                            {h}
+                          </option>
+                        ))}
+                      </select>
+                    </div>
+                    <div>
+                      <label className="block text-[11px] font-semibold text-slate-700 mb-0.5">Elevation (Z) Column</label>
+                      <select
+                        value={colElevation}
+                        onChange={(e) => handleColumnRemap('z', e.target.value)}
+                        className="ess-input w-full text-xs"
+                      >
+                        <option value="">(None / Optional)</option>
+                        {headers.map((h) => (
+                          <option key={h} value={h}>
+                            {h}
+                          </option>
+                        ))}
+                      </select>
+                    </div>
+                  </div>
+
+                  <div className="grid grid-cols-2 gap-2 pt-2 border-t border-slate-200">
+                    <div>
+                      <label className="block text-[11px] font-semibold text-slate-700 mb-0.5">Text Style</label>
+                      <select
+                        value={textStyle}
+                        onChange={(e) => setTextStyle(e.target.value)}
+                        className="ess-input w-full text-xs"
+                      >
+                        <option value="Standard">Standard</option>
+                        <option value="Annotative">Annotative</option>
+                        <option value="RomanS">RomanS</option>
+                        <option value="Arial">Arial</option>
+                      </select>
+                    </div>
+                    <div>
+                      <label className="block text-[11px] font-semibold text-slate-700 mb-0.5">Rotation (°)</label>
+                      <input
+                        type="number"
+                        step="5"
+                        value={rotation}
+                        onChange={(e) => setRotation(parseFloat(e.target.value) || 0)}
+                        className="ess-input w-full text-xs font-mono"
+                      />
+                    </div>
+                  </div>
+
+                  <div className="grid grid-cols-2 gap-x-3 gap-y-1.5 pt-2 border-t border-slate-200">
+                    <label className="flex items-center gap-1.5 cursor-pointer">
+                      <input type="checkbox" checked={createLayer} onChange={(e) => setCreateLayer(e.target.checked)} />
+                      <span>Create Layer if missing</span>
+                    </label>
+                    <label className="flex items-center gap-1.5 cursor-pointer">
+                      <input type="checkbox" checked={overwriteText} onChange={(e) => setOverwriteText(e.target.checked)} />
+                      <span>Overwrite existing text</span>
+                    </label>
+                    <label className="flex items-center gap-1.5 cursor-pointer">
+                      <input type="checkbox" checked={addCoordAsText} onChange={(e) => setAddCoordAsText(e.target.checked)} />
+                      <span>Add coordinate as text</span>
+                    </label>
+                    <label className="flex items-center gap-1.5 cursor-pointer">
+                      <input type="checkbox" checked={plotPointMarker} onChange={(e) => setPlotPointMarker(e.target.checked)} />
+                      <span>Plot POINT markers</span>
+                    </label>
+                    <label className="flex items-center gap-1.5 cursor-pointer">
+                      <input type="checkbox" checked={zoomExtents} onChange={(e) => setZoomExtents(e.target.checked)} />
+                      <span>Zoom to plotted text</span>
+                    </label>
+                    <div />
+                    <div className="flex items-center gap-1.5 col-span-1">
+                      <input type="checkbox" checked={usePrefix} onChange={(e) => setUsePrefix(e.target.checked)} />
+                      <span className="shrink-0">Prefix:</span>
+                      <input
+                        type="text"
+                        value={prefix}
+                        onChange={(e) => setPrefix(e.target.value)}
+                        disabled={!usePrefix}
+                        className="ess-input w-full py-0.5 text-xs font-mono disabled:opacity-50"
+                      />
+                    </div>
+                    <div className="flex items-center gap-1.5 col-span-1">
+                      <input type="checkbox" checked={useSuffix} onChange={(e) => setUseSuffix(e.target.checked)} />
+                      <span className="shrink-0">Suffix:</span>
+                      <input
+                        type="text"
+                        value={suffix}
+                        onChange={(e) => setSuffix(e.target.value)}
+                        disabled={!useSuffix}
+                        className="ess-input w-full py-0.5 text-xs font-mono disabled:opacity-50"
+                      />
+                    </div>
+                  </div>
+                </div>
+              )}
             </div>
           </div>
 
@@ -823,7 +717,7 @@ export const Tool01TextPlotter: React.FC = () => {
               <div className="lg:col-span-7 ess-panel flex flex-col overflow-hidden">
                 <div className="ess-panel-header px-3 py-1.5 flex items-center justify-between">
                   <span className="text-xs font-bold">
-                    Preview Data ({selectedSheet}) — {rows.length} Records
+                    Preview Data ({sourceLabel}) — {rows.length} Records
                   </span>
                   <span className="text-[11px] text-sky-200 font-mono">
                     Valid: {validation.valid.length}
@@ -924,7 +818,7 @@ export const Tool01TextPlotter: React.FC = () => {
                       {rows.length === 0 && (
                         <tr>
                           <td colSpan={6} className="text-center py-8 text-slate-500 text-xs">
-                            No coordinate records. Import Excel/CSV or click Add Row.
+                            No coordinate records. Paste from Excel, load from Data Sheet, or click Add Row.
                           </td>
                         </tr>
                       )}

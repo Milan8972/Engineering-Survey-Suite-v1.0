@@ -19,4 +19,4 @@ dotnet publish src/EngineeringSurveySuite/EngineeringSurveySuite.csproj `
   -o publish/win-x64
 ```
 
-> **Packaging Honesty Notice:** With `PublishSingleFile=false`, `dotnet publish` outputs `EngineeringSurveySuite.exe` plus supporting `.dll`, `.deps.json`, `.runtimeconfig.json`, resource folders, and `.lsp` templates inside `publish/win-x64/`. Never claim a single-file `.exe` unless `-p:PublishSingleFile=true` is explicitly enabled and verified.
+> **Packaging Honesty Notice:** With `PublishSingleFile=false`, `dotnet publish` outputs `EngineeringSurveySuite.exe` plus supporting `.dll`, `.deps.json`, `.runtimeconfig.json`, and resource folders inside `publish/win-x64/`. Never claim a single-file `.exe` unless `-p:PublishSingleFile=true` is explicitly enabled and verified.

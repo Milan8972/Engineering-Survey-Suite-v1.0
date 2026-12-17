@@ -3,7 +3,13 @@ import test from 'node:test';
 import { createDefaultBulkSettings, processSingleBulkJob } from '../../src/services/bulkProcessingService';
 import { utmToLatLon } from '../../src/services/coordinateMath';
 import { parseExcelOrCsvFile } from '../../src/services/excelService';
-import { processInChunks } from '../../src/services/progressUtils';
+import {
+  computeOperationTelemetry,
+  formatDurationMs,
+  formatEtrLabel,
+  OperationProgressSnapshot,
+  processInChunks,
+} from '../../src/services/progressUtils';
 
 test('Large 12,000-record coordinate CSV import streams granular progress & supports AbortSignal', async () => {
   const lines = ['PointID,Easting,Northing,Elevation'];
@@ -49,12 +55,16 @@ test('Chunked async engine processes 15,000 WGS84 UTM -> Lat/Lon conversions wit
   }));
 
   const updates: number[] = [];
+  const chunkReports: Array<{ idx?: number; total?: number }> = [];
   const converted = await processInChunks(
     inputs,
     {
       chunkSize: 3000,
       stageLabel: 'UTM -> WGS84 Lat/Lon',
-      onProgress: (pct) => updates.push(pct),
+      onProgress: (pct, _detail, metrics) => {
+        updates.push(pct);
+        chunkReports.push({ idx: metrics?.chunkIndex, total: metrics?.chunkCount });
+      },
     },
     (pt) => utmToLatLon(pt.easting, pt.northing, 45, 'N')
   );
@@ -62,6 +72,13 @@ test('Chunked async engine processes 15,000 WGS84 UTM -> Lat/Lon conversions wit
   assert.equal(converted.length, 15000);
   assert.ok(converted[0].latitude > 23 && converted[0].longitude > 87);
   assert.deepEqual(updates, [20, 40, 60, 80, 100]);
+  assert.deepEqual(chunkReports, [
+    { idx: 1, total: 5 },
+    { idx: 2, total: 5 },
+    { idx: 3, total: 5 },
+    { idx: 4, total: 5 },
+    { idx: 5, total: 5 },
+  ]);
 });
 
 test('Bulk Processing streams continuous stage & record telemetry on 10,000-row Tool 04 batch job', async () => {
@@ -100,4 +117,101 @@ test('Bulk Processing streams continuous stage & record telemetry on 10,000-row 
   assert.ok(ticks.length >= 6, `Expected >= 6 bulk progress ticks, got ${ticks.length}`);
   assert.equal(ticks[ticks.length - 1].pct, 100);
   assert.ok(ticks.some((t) => (t.stage || '').includes('UTM')));
+});
+
+test('Dual-stage telemetry computes smoothed & peak velocity (records/sec) and ETR counters', () => {
+  const base: OperationProgressSnapshot = {
+    id: 'op-dual-1',
+    title: 'Tool 01 — Importing Coordinates',
+    stage: 'Read & Parse Workbook',
+    phaseLabel: 'Workbook Ingestion',
+    pct: 4,
+    stagePct: 4,
+    stageIndex: 1,
+    stageCount: 2,
+    stages: [
+      { id: 'read', label: 'Read & Parse Workbook', status: 'active', pct: 4 },
+      { id: 'map', label: 'Map Coordinate Columns', status: 'pending', pct: 0 },
+    ],
+    processedRecords: 0,
+    totalRecords: 20000,
+    startedAtMs: 1000,
+    elapsedMs: 0,
+    etaMs: null,
+    ratePerSec: 0,
+    instantRatePerSec: 0,
+    peakRatePerSec: 0,
+    lastSampleAtMs: 1000,
+    lastSampleProcessed: 0,
+    cancellable: true,
+    phaseState: 'running',
+  };
+
+  assert.equal(formatEtrLabel(base.etaMs, base.phaseState, base.pct), 'Calculating...');
+
+  const s1 = computeOperationTelemetry(
+    base,
+    {
+      stageIndex: 1,
+      stagePct: 60,
+      pct: 39,
+      processedRecords: 10000,
+      totalRecords: 20000,
+      chunkIndex: 2,
+      chunkCount: 4,
+      statusDetail: 'Parsing rows: 10,000 / 20,000 records',
+    },
+    2000
+  );
+
+  assert.equal(s1.elapsedMs, 1000);
+  assert.equal(s1.ratePerSec, 10000);
+  assert.equal(s1.peakRatePerSec, 10000);
+  assert.ok(s1.etaMs !== null && s1.etaMs >= 1000);
+  assert.equal(formatDurationMs(s1.elapsedMs), '1.0s');
+  assert.equal(s1.stages[0].status, 'active');
+  assert.equal(s1.stages[0].pct, 60);
+  assert.equal(s1.stages[1].status, 'pending');
+  assert.equal(s1.chunkIndex, 2);
+  assert.equal(s1.chunkCount, 4);
+
+  const s2 = computeOperationTelemetry(
+    s1,
+    {
+      stageIndex: 2,
+      stagePct: 50,
+      pct: 82,
+      stage: 'Map Coordinate Columns',
+      processedRecords: 15000,
+      ratePerSec: 16000,
+      statusDetail: 'Mapping columns chunk 2 / 3',
+    },
+    2500
+  );
+
+  assert.equal(s2.stages[0].status, 'completed');
+  assert.equal(s2.stages[0].pct, 100);
+  assert.equal(s2.stages[1].status, 'active');
+  assert.equal(s2.stages[1].pct, 50);
+  assert.equal(s2.instantRatePerSec, 16000);
+  assert.equal(s2.peakRatePerSec, 16000);
+  assert.ok(s2.ratePerSec > 10000 && s2.ratePerSec <= 16000);
+  assert.ok(s2.etaMs !== null && s2.etaMs > 0);
+
+  const done = computeOperationTelemetry(
+    s2,
+    {
+      pct: 100,
+      stagePct: 100,
+      processedRecords: 20000,
+      phaseState: 'completing',
+    },
+    3000
+  );
+
+  assert.equal(done.etaMs, 0);
+  assert.equal(formatEtrLabel(done.etaMs, done.phaseState, done.pct), '0.0s');
+  assert.equal(done.stages[0].status, 'completed');
+  assert.equal(done.stages[1].status, 'completed');
+  assert.equal(done.stages[1].pct, 100);
 });
