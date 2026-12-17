@@ -34,6 +34,7 @@ jobs:
         with:
           node-version: "22"
           cache: "npm"
+          cache-dependency-path: "package-lock.json"
 
       - name: 2b. Setup .NET 8 SDK (when .sln is present)
         if: hashFiles('EngineeringSurveySuite.sln') != ''

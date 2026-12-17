@@ -49,6 +49,7 @@ jobs:
         with:
           node-version: "22"
           cache: "npm"
+          cache-dependency-path: "package-lock.json"
 
       - name: 3b. Setup .NET 8 SDK (if WPF .sln present)
         if: hashFiles('EngineeringSurveySuite.sln') != ''
