@@ -1,6 +1,22 @@
 name: Windows Installer (Optional)
 
 on:
+  push:
+    branches:
+      - main
+      - develop
+    paths:
+      - "installers/**"
+      - ".github/workflows/windows-installer.yml"
+      - "version.json"
+  pull_request:
+    branches:
+      - main
+      - develop
+    paths:
+      - "installers/**"
+      - ".github/workflows/windows-installer.yml"
+      - "version.json"
   workflow_dispatch:
     inputs:
       installer_format:
@@ -15,57 +31,89 @@ on:
 permissions:
   contents: read
 
+defaults:
+  run:
+    shell: pwsh
+    working-directory: .
+
 jobs:
   build-installer:
     name: Build Windows Installer Package
     runs-on: windows-latest
-    shell: pwsh
     timeout-minutes: 20
 
     steps:
-      - name: Checkout repository
+      - name: 1. Checkout repository
         uses: actions/checkout@v4
 
-      - name: Setup Node.js 22 LTS
+      - name: 2. Setup Node.js 22 LTS
         uses: actions/setup-node@v4
         with:
           node-version: "22"
           cache: "npm"
           cache-dependency-path: "package-lock.json"
 
-      - name: Install, verify, build & package base Windows x64 bundle
+      - name: 3. Install, verify, build & package base Windows x64 bundle
         run: |
+          $PSNativeCommandUseErrorActionPreference = $true
           npm ci
           npm run verify:repo
+          npm run verify:autodesk
           npm run lint
           npm run build
           npm test
           npm run package:win64
           npm run build:status
 
-      - name: Audit staged package for proprietary Autodesk binaries
+      - name: 4. Validate installer scripts & audit staged package for proprietary Autodesk binaries
         run: |
           $forbidden = Get-ChildItem -Path dist-release -Recurse -Include "acdbmgd.dll","acmgd.dll","AeccDbMgd.dll","accoremgd.dll","*.lic"
           if ($forbidden.Count -gt 0) {
             Write-Error "Forbidden proprietary Autodesk assemblies or license files found in staging directory."
             exit 1
           }
-
-      - name: Compile Inno Setup installer (if Inno Setup is available on runner)
-        if: inputs.installer_format == 'portable-and-inno'
-        run: |
-          $iscc = Get-Command iscc -ErrorAction SilentlyContinue
-          if (-not $iscc) {
-            $stdPath = "C:\Program Files (x86)\Inno Setup 6\ISCC.exe"
-            if (Test-Path $stdPath) { $iscc = $stdPath }
+          [void][xml](Get-Content installers/EngineeringSurveySuite.wxs -Raw)
+          if (-not (Test-Path dist-release/Launch-EngineeringSurveySuite.cmd)) {
+            Write-Error "Missing dist-release/Launch-EngineeringSurveySuite.cmd required by installer."
+            exit 1
           }
-          if ($iscc) {
-            & $iscc /DMyAppVersion="$((Get-Content version.json -Raw | ConvertFrom-Json).version)" installers/EngineeringSurveySuite.iss
+          Write-Host "[installer-audit] Verified WiX XML well-formedness, launcher script, and zero proprietary Autodesk binaries."
+
+      - name: 5. Compile Inno Setup installer (if Inno Setup is available on runner)
+        if: ${{ github.event_name != 'workflow_dispatch' || inputs.installer_format == 'portable-and-inno' }}
+        run: |
+          New-Item -ItemType Directory -Force -Path installers/output | Out-Null
+          $isccCmd = Get-Command iscc -ErrorAction SilentlyContinue
+          $isccPath = if ($isccCmd) { $isccCmd.Source } else { $null }
+          if (-not $isccPath) {
+            foreach ($candidate in @(
+              "C:\Program Files (x86)\Inno Setup 6\ISCC.exe",
+              "C:\Program Files\Inno Setup 6\ISCC.exe"
+            )) {
+              if (Test-Path $candidate) {
+                $isccPath = $candidate
+                break
+              }
+            }
+          }
+          if ($isccPath) {
+            $ver = (Get-Content version.json -Raw | ConvertFrom-Json).version
+            & $isccPath "/DMyAppVersion=$ver" "installers/EngineeringSurveySuite.iss"
+            if ($LASTEXITCODE -ne 0) {
+              Write-Error "Inno Setup compilation failed with exit code $LASTEXITCODE."
+              exit $LASTEXITCODE
+            }
+            $exeFiles = Get-ChildItem -Path installers/output -Filter "*.exe" -ErrorAction SilentlyContinue
+            if (-not $exeFiles -or $exeFiles.Count -eq 0) {
+              Write-Error "Inno Setup exited 0 but no .exe installer was produced in installers/output."
+              exit 1
+            }
+            Write-Host "[inno] Built installer: $($exeFiles[0].Name) ($([Math]::Round($exeFiles[0].Length / 1KB, 1)) KB)"
           } else {
             Write-Warning "Inno Setup (ISCC.exe) not preinstalled on runner; portable ZIP & .iss script verified cleanly without fabricating an EXE installer."
           }
 
-      - name: Upload installer artifacts
+      - name: 6. Upload installer artifacts
         uses: actions/upload-artifact@v4
         with:
           name: engineering-survey-suite-installer-${{ github.run_number }}

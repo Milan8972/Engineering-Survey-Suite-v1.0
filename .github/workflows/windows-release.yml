@@ -14,11 +14,15 @@ on:
 permissions:
   contents: write
 
+defaults:
+  run:
+    shell: pwsh
+    working-directory: .
+
 jobs:
   verify-build-and-release:
     name: Build, Test & Publish GitHub Release
     runs-on: windows-latest
-    shell: pwsh
     timeout-minutes: 25
 
     steps:
@@ -60,10 +64,12 @@ jobs:
       - name: 4. Restore dependencies
         run: npm ci
 
-      - name: 5. Verify structure, Autodesk compatibility & TypeScript types
+      - name: 5. Verify structure, Autodesk compatibility, security & TypeScript types
         run: |
+          $PSNativeCommandUseErrorActionPreference = $true
           npm run verify:repo
           npm run verify:autodesk
+          node scripts/security-scan.mjs
           npm run lint
 
       - name: 6. Run ALL automated unit, Excel & mock integration tests (Blocks release on any failure)
@@ -80,6 +86,7 @@ jobs:
 
       - name: 8. Package Windows x64 ZIP + SHA-256 checksum & Generate verified Build Status
         run: |
+          $PSNativeCommandUseErrorActionPreference = $true
           npm run package:win64
           npm run build:status
 
@@ -100,12 +107,13 @@ jobs:
       - name: 10. Display release download metadata
         run: |
           $zip = (Get-ChildItem dist-release/*.zip | Select-Object -First 1).Name
-          $sha = Get-Content dist-release/SHA256SUMS.txt -Raw
-          @"
-          ## Release Published: Engineering Survey Suite ${{ steps.meta.outputs.tag }}
-          - **Archive:** `$zip`
-          - **Checksum (`SHA256SUMS.txt`):**
-          ```
-          $sha
-          ```
-          "@ | Out-File -FilePath $Env:GITHUB_STEP_SUMMARY -Encoding utf8 -Append
+          $sha = (Get-Content dist-release/SHA256SUMS.txt -Raw).Trim()
+          $lines = @(
+            "## Release Published: Engineering Survey Suite ${{ steps.meta.outputs.tag }}",
+            "- **Archive:** ``$zip``",
+            "- **Checksum (``SHA256SUMS.txt``):**",
+            '```',
+            $sha,
+            '```'
+          )
+          $lines | Out-File -FilePath $Env:GITHUB_STEP_SUMMARY -Encoding utf8 -Append

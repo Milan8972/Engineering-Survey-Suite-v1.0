@@ -1,4 +1,4 @@
-import * as XLSX from 'xlsx';
+import { parseSpreadsheetBuffer } from './ExcelOoxmlIoService';
 import {
   cellKey,
   colIndexToLetters,
@@ -1385,35 +1385,18 @@ export const ExcelImportService = {
       if (buffer.byteLength < 32) {
         throw new Error(`Workbook "${file.name}" appears corrupted or truncated.`);
       }
-      let wbJs: XLSX.WorkBook;
+      let parsedOoxml;
       try {
-        wbJs = XLSX.read(buffer, { type: 'array', cellFormula: true, cellDates: false, raw: true });
+        parsedOoxml = parseSpreadsheetBuffer(buffer, file.name);
       } catch (err) {
-        throw new Error(`Corrupted or unreadable Excel file "${file.name}": ${err instanceof Error ? err.message : 'ZIP/BIFF failure'}`);
+        throw new Error(`Corrupted or unreadable Excel file "${file.name}": ${err instanceof Error ? err.message : 'OOXML parse failure'}`);
       }
-      if (!wbJs.SheetNames.length) {
-        throw new Error(`Workbook "${file.name}" contains no worksheets.`);
-      }
-      sheetNames = wbJs.SheetNames;
+      sheetNames = parsedOoxml.sheetNames;
       selectedSheetName = options.sheetName && sheetNames.includes(options.sheetName) ? options.sheetName : sheetNames[0];
 
       for (const sName of sheetNames) {
-        const ws = wbJs.Sheets[sName];
-        const matrix = XLSX.utils.sheet_to_json<(string | number | boolean | null)[]>(ws, {
-          header: 1,
-          defval: '',
-          blankrows: false,
-          raw: true,
-        });
-        sheetMatrices.set(sName, matrix);
-
-        const fMap = new Map<string, string>();
-        for (const [addr, cellObj] of Object.entries(ws)) {
-          if (addr.startsWith('!')) continue;
-          const typed = cellObj as XLSX.CellObject;
-          if (typed && typed.f) fMap.set(addr, `=${typed.f}`);
-        }
-        sheetFormulas.set(sName, fMap);
+        sheetMatrices.set(sName, parsedOoxml.matrices.get(sName) || []);
+        sheetFormulas.set(sName, parsedOoxml.formulas.get(sName) || new Map());
       }
     }
 

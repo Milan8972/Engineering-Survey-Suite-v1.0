@@ -1,5 +1,5 @@
 import JSZip from 'jszip';
-import * as XLSX from 'xlsx';
+import { buildXlsxUint8ArrayFromSheetSpecs } from './ExcelOoxmlIoService';
 import {
   ExcelCellFormattingService,
   ExcelChartService,
@@ -65,10 +65,14 @@ export const ExcelVerificationService = {
 
     // 2. Workbook loading from real binary XLSX
     await runCheck(2, 'Workbook loading from binary .xlsx', async () => {
-      const tmpWb = XLSX.utils.book_new();
-      XLSX.utils.book_append_sheet(tmpWb, XLSX.utils.aoa_to_sheet([['Pt', 'E', 'N'], ['P1', 500000, 2500000]]), 'RawData');
-      const buf = XLSX.write(tmpWb, { type: 'array', bookType: 'xlsx' });
-      const file = new File([buf], 'LoadTest.xlsx', { type: 'application/vnd.openxmlformats-officedocument.spreadsheetml.sheet' });
+      const bytes = buildXlsxUint8ArrayFromSheetSpecs([
+        { name: 'RawData', headers: ['Pt', 'E', 'N'], rows: [['P1', 500000, 2500000]] },
+      ]);
+      const copy = new Uint8Array(bytes.byteLength);
+      copy.set(bytes);
+      const file = new File([copy.buffer], 'LoadTest.xlsx', {
+        type: 'application/vnd.openxmlformats-officedocument.spreadsheetml.sheet',
+      });
       const parsed = await ExcelImportService.parseFile(file);
       if (parsed.totalRowsImported !== 1) throw new Error('Expected 1 row');
       return `Loaded "${parsed.fileName}" (${parsed.sheetNames.join(', ')}).`;

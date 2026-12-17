@@ -18,11 +18,15 @@ concurrency:
   group: windows-ci-${{ github.ref }}
   cancel-in-progress: true
 
+defaults:
+  run:
+    shell: pwsh
+    working-directory: .
+
 jobs:
   build-and-test:
     name: Windows x64 Build, Verify & Test
     runs-on: windows-latest
-    shell: pwsh
     timeout-minutes: 20
 
     steps:
@@ -53,12 +57,14 @@ jobs:
 
       - name: 5. Run TypeScript typecheck & build web/portable bundle
         run: |
+          $PSNativeCommandUseErrorActionPreference = $true
           npm run lint
           npm run build
 
       - name: 5b. Conditional .NET 8 WPF build & publish (only if EngineeringSurveySuite.sln exists)
         if: hashFiles('EngineeringSurveySuite.sln') != ''
         run: |
+          $PSNativeCommandUseErrorActionPreference = $true
           dotnet restore EngineeringSurveySuite.sln
           dotnet build EngineeringSurveySuite.sln -c Release --no-restore
           dotnet test EngineeringSurveySuite.sln -c Release --no-build --logger "trx;LogFileName=wpf-tests.trx" --results-directory test-reports
@@ -90,11 +96,12 @@ jobs:
         if: always()
         run: |
           $ver = (Get-Content version.json -Raw | ConvertFrom-Json).version
-          @"
-          ## Engineering Survey Suite v$ver — Windows CI Summary
-          - **Runner:** `$Env:RUNNER_OS` (`$Env:RUNNER_ARCH`)
-          - **Commit:** `${{ github.sha }}`
-          - **Branch / Ref:** `${{ github.ref_name }}`
-          - **Active Runtime Build:** TypeScript + React 19 + Vite (`npm run lint` + `npm run build`)
-          - **4-Tier Autodesk Policy:** Tier 1 (Unit) + Tier 2 (Mock Autodesk/AutoLISP) executed cleanly without AutoCAD/Civil 3D installed. Tier 3/4 Real Desktop tests skipped by design.
-          "@ | Out-File -FilePath $Env:GITHUB_STEP_SUMMARY -Encoding utf8 -Append
+          $lines = @(
+            "## Engineering Survey Suite v$ver — Windows CI Summary",
+            "- **Runner:** ``$Env:RUNNER_OS`` (``$Env:RUNNER_ARCH``)",
+            "- **Commit:** ``${{ github.sha }}``",
+            "- **Branch / Ref:** ``${{ github.ref_name }}``",
+            "- **Active Runtime Build:** TypeScript + React 19 + Vite (``npm run lint`` + ``npm run build``)",
+            "- **4-Tier Autodesk Policy:** Tier 1 (Unit) + Tier 2 (Mock Autodesk/AutoLISP) executed cleanly without AutoCAD/Civil 3D installed. Tier 3/4 Real Desktop tests skipped by design."
+          )
+          $lines | Out-File -FilePath $Env:GITHUB_STEP_SUMMARY -Encoding utf8 -Append

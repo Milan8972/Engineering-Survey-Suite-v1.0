@@ -75,8 +75,11 @@ jobs:
           cache: "npm"
           cache-dependency-path: "package-lock.json"
 
-      - name: 3. Scan repository for API keys, Firebase/private keys, tokens, .env files & Autodesk licenses
+      - name: 3. Install dependencies reproducibly (npm ci)
+        run: npm ci
+
+      - name: 4. Scan repository for API keys, Firebase/private keys, tokens, .env files & Autodesk licenses
         run: node scripts/security-scan.mjs
 
-      - name: 4. Verify Autodesk compatibility & clean assembly boundaries
+      - name: 5. Verify Autodesk compatibility & clean assembly boundaries
         run: npm run verify:autodesk

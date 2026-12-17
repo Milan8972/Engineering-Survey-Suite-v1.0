@@ -1,5 +1,5 @@
 {
-  "generatedAt": "2026-12-17T03:29:56.509Z",
+  "generatedAt": "2026-12-17T04:05:14.087Z",
   "applicationName": "Engineering Survey Suite",
   "version": "1.0.0",
   "assemblyVersion": "1.0.0.0",
@@ -12,7 +12,7 @@
   "buildStatus": "Compiled (dist/ verified)",
   "windowsPackageAvailable": true,
   "windowsPackageName": "Engineering-Survey-Suite-v1.0.0-win-x64-portable.zip",
-  "windowsPackageSha256": "58874e5957a0a15c2c155a9e18ef594edf0e8f7d2a04c2067b8f5de80393f9a6  Engineering-Survey-Suite-v1.0.0-win-x64-portable.zip",
+  "windowsPackageSha256": "c9ffef5612f3a0c2d13ba15522c960e7cab58928426e748f6e8ed94e37c890b1  Engineering-Survey-Suite-v1.0.0-win-x64-portable.zip",
   "workflowsConfigured": [
     ".github/workflows/windows-ci.yml",
     ".github/workflows/windows-release.yml",

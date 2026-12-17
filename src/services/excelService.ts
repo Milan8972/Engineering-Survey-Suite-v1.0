@@ -1,4 +1,7 @@
-import * as XLSX from 'xlsx';
+import {
+  buildXlsxUint8ArrayFromSheetSpecs,
+  parseSpreadsheetBuffer,
+} from './excel/ExcelOoxmlIoService';
 import { ProgressCallback, throwIfAborted, yieldToMainThread } from './progressUtils';
 
 export interface ParsedWorkbook {
@@ -45,10 +48,10 @@ export async function parseExcelOrCsvFile(
     await yieldToMainThread();
   }
 
-  const workbook = XLSX.read(buffer, { type: 'array' });
+  const parsedOoxml = parseSpreadsheetBuffer(buffer, file.name);
   throwIfAborted(options?.signal);
 
-  if (!workbook.SheetNames.length) {
+  if (!parsedOoxml.sheetNames.length) {
     throw new Error('The selected workbook contains no worksheets.');
   }
 
@@ -56,14 +59,9 @@ export async function parseExcelOrCsvFile(
   const chunkSize = Math.max(500, options?.chunkSize ?? 3000);
   const t0 = typeof performance !== 'undefined' ? performance.now() : Date.now();
 
-  for (let sIdx = 0; sIdx < workbook.SheetNames.length; sIdx++) {
-    const name = workbook.SheetNames[sIdx];
-    const ws = workbook.Sheets[name];
-    const matrix = XLSX.utils.sheet_to_json<(string | number | null)[]>(ws, {
-      header: 1,
-      defval: '',
-      blankrows: false,
-    });
+  for (let sIdx = 0; sIdx < parsedOoxml.sheetNames.length; sIdx++) {
+    const name = parsedOoxml.sheetNames[sIdx];
+    const matrix = parsedOoxml.matrices.get(name) || [];
 
     if (matrix.length === 0) {
       sheets[name] = { headers: [], rows: [] };
@@ -114,7 +112,13 @@ export async function parseExcelOrCsvFile(
       const obj: Record<string, string | number> = {};
       for (let cIdx = 0; cIdx < headers.length; cIdx++) {
         const val = line[cIdx];
-        obj[headers[cIdx]] = val === null || val === undefined ? '' : val;
+        if (val === null || val === undefined) {
+          obj[headers[cIdx]] = '';
+        } else if (typeof val === 'boolean') {
+          obj[headers[cIdx]] = val ? 'TRUE' : 'FALSE';
+        } else {
+          obj[headers[cIdx]] = val;
+        }
       }
       rows.push(obj);
     }
@@ -131,7 +135,7 @@ export async function parseExcelOrCsvFile(
 
   return {
     fileName: file.name,
-    sheetNames: workbook.SheetNames,
+    sheetNames: parsedOoxml.sheetNames,
     sheets,
   };
 }
@@ -142,74 +146,26 @@ export interface ExcelSheetSpec {
   rows: (string | number | null | undefined)[][];
 }
 
-function sanitizeSheetName(name: string, used: Set<string>): string {
-  // Excel sheet name rules: max 31 chars, no \ / ? * [ ] :
-  let clean = name.replace(/[\\/?*[\]:]/g, '_').trim() || 'Sheet';
-  if (clean.length > 31) clean = clean.slice(0, 31);
-  let candidate = clean;
-  let counter = 1;
-  while (used.has(candidate.toLowerCase())) {
-    const suffix = `_${counter++}`;
-    candidate = clean.slice(0, 31 - suffix.length) + suffix;
-  }
-  used.add(candidate.toLowerCase());
-  return candidate;
-}
-
 /**
- * Build a formatted SheetJS Workbook from ExcelSheetSpec[]
- */
-function buildWorkbookFromSheets(sheets: ExcelSheetSpec[]): XLSX.WorkBook {
-  const wb = XLSX.utils.book_new();
-  const usedNames = new Set<string>();
-
-  for (const spec of sheets) {
-    const aoa = [spec.headers, ...spec.rows.map((r) => r.map((v) => (v === undefined || v === null ? '' : v)))];
-    const ws = XLSX.utils.aoa_to_sheet(aoa);
-
-    // Compute auto column widths
-    const colWidths = spec.headers.map((h, colIdx) => {
-      let maxLen = h.length;
-      for (const row of spec.rows) {
-        const len = String(row[colIdx] ?? '').length;
-        if (len > maxLen) maxLen = len;
-      }
-      return { wch: Math.min(Math.max(maxLen + 4, 12), 46) };
-    });
-    ws['!cols'] = colWidths;
-
-    // Add autofilter across header columns
-    if (spec.headers.length > 0 && spec.rows.length > 0) {
-      const lastCol = XLSX.utils.encode_col(spec.headers.length - 1);
-      ws['!autofilter'] = { ref: `A1:${lastCol}${spec.rows.length + 1}` };
-    }
-
-    const safeName = sanitizeSheetName(spec.name, usedNames);
-    XLSX.utils.book_append_sheet(wb, ws, safeName);
-  }
-
-  return wb;
-}
-
-/**
- * Create a real .xlsx Blob in memory (used by Bulk Processing output folder & ZIP packaging)
+ * Create a real .xlsx Blob in memory synchronously (used by Bulk Processing output folder & ZIP packaging)
  */
 export function buildMultiSheetExcelBlob(sheets: ExcelSheetSpec[]): Blob {
-  const wb = buildWorkbookFromSheets(sheets);
-  const arrayBuf = XLSX.write(wb, { bookType: 'xlsx', type: 'array' });
-  return new Blob([arrayBuf], {
+  const bytes = buildXlsxUint8ArrayFromSheetSpecs(sheets);
+  const copy = new Uint8Array(bytes.byteLength);
+  copy.set(bytes);
+  return new Blob([copy.buffer], {
     type: 'application/vnd.openxmlformats-officedocument.spreadsheetml.sheet',
   });
 }
 
 /**
  * Export one or multiple worksheets to a real formatted .xlsx file
- * Features: auto column widths, autofilter on header row
+ * Features: styled headers, frozen top row, auto column widths, autofilter on header row
  */
 export function exportMultiSheetExcel(fileName: string, sheets: ExcelSheetSpec[]): void {
-  const wb = buildWorkbookFromSheets(sheets);
+  const blob = buildMultiSheetExcelBlob(sheets);
   const outName = fileName.toLowerCase().endsWith('.xlsx') ? fileName : `${fileName}.xlsx`;
-  XLSX.writeFile(wb, outName);
+  triggerFileDownload(blob, outName);
 }
 
 /**
