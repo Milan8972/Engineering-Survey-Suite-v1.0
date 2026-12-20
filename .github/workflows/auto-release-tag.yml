@@ -1,0 +1,103 @@
+name: Auto Release Tag
+
+on:
+  push:
+    branches:
+      - main
+    paths:
+      - "version.json"
+      - "package.json"
+      - "CHANGELOG.md"
+      - ".github/workflows/auto-release-tag.yml"
+  workflow_dispatch:
+
+permissions:
+  contents: write
+  actions: write
+
+concurrency:
+  group: auto-release-tag-${{ github.ref }}
+  cancel-in-progress: false
+
+jobs:
+  tag-and-release:
+    name: Create Release Tag & Trigger Release
+    runs-on: ubuntu-latest
+    timeout-minutes: 10
+
+    steps:
+      - name: 1. Checkout repository with full history and tags
+        uses: actions/checkout@v4
+        with:
+          fetch-depth: 0
+
+      - name: 2. Setup Node.js 22 LTS
+        uses: actions/setup-node@v4
+        with:
+          node-version: "22"
+
+      - name: 3. Verify version sync & resolve target tag
+        id: version
+        run: |
+          node scripts/verify-repo-structure.mjs
+          RAW_VERSION="$(node -p "JSON.parse(require('fs').readFileSync('version.json','utf8')).version")"
+          TAG="v${RAW_VERSION}"
+          if ! [[ "$TAG" =~ ^v[0-9]+\.[0-9]+\.[0-9]+$ ]]; then
+            echo "::error::Invalid semantic version '${RAW_VERSION}' in version.json (expected MAJOR.MINOR.PATCH)."
+            exit 1
+          fi
+          echo "version=${RAW_VERSION}" >> "$GITHUB_OUTPUT"
+          echo "tag=${TAG}" >> "$GITHUB_OUTPUT"
+          echo "Resolved release tag: ${TAG}"
+
+      - name: 4. Check if tag already exists
+        id: check
+        run: |
+          git fetch --tags --force
+          TAG="${{ steps.version.outputs.tag }}"
+          if git rev-parse -q --verify "refs/tags/${TAG}" >/dev/null; then
+            echo "exists=true" >> "$GITHUB_OUTPUT"
+            echo "Tag ${TAG} already exists. Skipping tag creation."
+          else
+            echo "exists=false" >> "$GITHUB_OUTPUT"
+            echo "Tag ${TAG} does not exist yet. Will create and push."
+          fi
+
+      - name: 5. Create and push annotated release tag
+        if: steps.check.outputs.exists == 'false'
+        run: |
+          TAG="${{ steps.version.outputs.tag }}"
+          VERSION="${{ steps.version.outputs.version }}"
+          git config user.name "github-actions[bot]"
+          git config user.email "41898282+github-actions[bot]@users.noreply.github.com"
+          git tag -a "${TAG}" -m "Engineering Survey Suite ${TAG} (v${VERSION})"
+          git push origin "refs/tags/${TAG}"
+          echo "Created and pushed annotated tag ${TAG}."
+
+      - name: 6. Trigger Release (Windows & Android) workflow
+        if: steps.check.outputs.exists == 'false'
+        env:
+          GH_TOKEN: ${{ secrets.GITHUB_TOKEN }}
+        run: |
+          TAG="${{ steps.version.outputs.tag }}"
+          # Pushing a tag with GITHUB_TOKEN does not emit a push event for tags,
+          # so dispatch the release workflow explicitly once the tag is pushed.
+          if ! gh workflow run windows-release.yml --ref "${TAG}" -f release_tag="${TAG}"; then
+            echo "::notice::Falling back to branch ref '${{ github.ref_name }}' for workflow_dispatch."
+            gh workflow run windows-release.yml --ref "${{ github.ref_name }}" -f release_tag="${TAG}"
+          fi
+          echo "Dispatched Release (Windows & Android) workflow for ${TAG}."
+
+      - name: 7. Write summary
+        run: |
+          TAG="${{ steps.version.outputs.tag }}"
+          {
+            echo "## Auto Release Tag"
+            echo "- **Version:** \`${{ steps.version.outputs.version }}\`"
+            echo "- **Tag:** \`${TAG}\`"
+            if [ "${{ steps.check.outputs.exists }}" = "true" ]; then
+              echo "- **Status:** Skipped (tag \`${TAG}\` already exists)"
+            else
+              echo "- **Status:** Created, pushed, and dispatched **Release (Windows & Android)**"
+            fi
+          } >> "$GITHUB_STEP_SUMMARY"
